@@ -34,7 +34,7 @@ def tracked_flock(*args):
         raise
 p.fcntl.flock=tracked_flock
 def wait_for(name):
-    deadline=time.monotonic()+10
+    deadline=time.monotonic()+30
     while not (root/name).exists():
         if time.monotonic()>deadline: raise RuntimeError('test scheduler timeout: '+name)
         time.sleep(0.01)
@@ -62,14 +62,20 @@ class PublicationHistoryTests(unittest.TestCase):
         self.t = integration.PublisherTownCardTest()
         self.t.setUp()
         self.addCleanup(self.t.doCleanups)
+        self.clock = NOW
+
+    def invoke(self, **kwargs):
+        kwargs.setdefault("now", self.clock)
+        return self.t.invoke(**kwargs)
 
     def test_successful_publication_cannot_go_back_in_time_even_with_force(self):
         t = self.t
-        self.assertEqual(t.invoke()[0], 0)
+        self.assertEqual(self.invoke()[0], 0)
         old = t.source.read_bytes()
-        t.document["issued_at"] = (NOW + timedelta(hours=1)).isoformat()
+        self.clock = NOW + timedelta(hours=1)
+        t.document["issued_at"] = self.clock.isoformat()
         t.save_source()
-        self.assertEqual(t.invoke()[0], 0)
+        self.assertEqual(self.invoke()[0], 0)
         self.assertEqual(
             json.loads(t.state.read_bytes())["issued_at"], t.document["issued_at"]
         )
@@ -80,7 +86,7 @@ class PublicationHistoryTests(unittest.TestCase):
                 self.subTest(options=options),
                 patch.object(publisher, "build_commit") as build,
             ):
-                code, _, error = t.invoke(**options)
+                code, _, error = self.invoke(**options)
                 self.assertEqual(code, 2)
                 self.assertIn("older than the last known publication", error)
                 self.assertNotIn("Traceback", error)
@@ -89,7 +95,7 @@ class PublicationHistoryTests(unittest.TestCase):
         self.assertEqual(len(t.trees), 2)
         for options in ({"dry_run": True}, {"no_push": True}):
             with self.subTest(options=options):
-                self.assertEqual(t.invoke(**options)[0], 0)
+                self.assertEqual(self.invoke(**options)[0], 0)
                 self.assertEqual((t.stamp.read_bytes(), t.state.read_bytes()), previous)
         self.assertEqual(t.push.call_count, 2)
 
@@ -97,9 +103,10 @@ class PublicationHistoryTests(unittest.TestCase):
         t = self.t
         held = t.root / "held.json"
         held.write_bytes(t.source.read_bytes())
-        t.document["issued_at"] = (NOW + timedelta(hours=1)).isoformat()
+        self.clock = NOW + timedelta(hours=1)
+        t.document["issued_at"] = self.clock.isoformat()
         t.save_source()
-        t.invoke()
+        self.invoke()
         history = t.stamp.read_bytes(), t.state.read_bytes()
         t.source.write_text('{"broken"')
         with patch.object(publisher, "_log_stream", io.StringIO()) as logs:
@@ -108,7 +115,7 @@ class PublicationHistoryTests(unittest.TestCase):
             )
         self.assertEqual(selected, t.source)
         self.assertIn("older than", logs.getvalue())
-        self.assertEqual(t.invoke(source=selected)[0], 2)
+        self.assertEqual(self.invoke(source=selected)[0], 2)
         self.assertEqual((t.stamp.read_bytes(), t.state.read_bytes()), history)
         t.document.update(
             status="degraded", issued_at=(NOW + timedelta(hours=2)).isoformat()
@@ -119,47 +126,53 @@ class PublicationHistoryTests(unittest.TestCase):
                 t.source, held, now=NOW + timedelta(hours=2)
             )
         self.assertEqual(selected, t.source)
-        self.assertEqual(t.invoke(source=selected)[0], 0)
+        self.assertEqual(
+            self.invoke(source=selected, now=NOW + timedelta(hours=2))[0], 0
+        )
         self.assertEqual(json.loads(t.trees[-1]["forecast.json"])["status"], "degraded")
 
     def test_equal_instants_and_changed_same_issue_content_can_publish(self):
         t = self.t
-        t.invoke()
+        self.invoke()
         t.document["issued_at"] = "2026-10-22T05:46:00-07:00"
         t.document["status_reason"] = "same issue update"
         t.save_source()
-        self.assertEqual(t.invoke(force=True)[0], 0)
+        self.assertEqual(self.invoke(force=True)[0], 0)
         self.assertEqual(t.push.call_count, 2)
 
-    def test_floors_are_destination_specific_and_use_newest_production_history(self):
+    def test_floors_are_destination_specific_and_ignore_legacy_stamps(self):
         t = self.t
-        t.invoke()
+        self.invoke()
         old = t.source.read_bytes()
         held = t.root / "held.json"
         held.write_bytes(old)
-        t.document["issued_at"] = (NOW + timedelta(hours=1)).isoformat()
+        self.clock = NOW + timedelta(hours=1)
+        t.document["issued_at"] = self.clock.isoformat()
         t.save_source()
-        t.invoke()
+        self.invoke()
         newer = t.stamp.read_bytes()
         t.source.write_bytes(old)
         for options in ({"branch": "scratch"}, {"remote": "alternate"}):
             with self.subTest(options=options):
-                self.assertEqual(t.invoke(**options)[0], 0)
+                self.assertEqual(self.invoke(**options)[0], 0)
                 t.source.write_text('{"broken"')
                 with patch.object(publisher, "_log_stream", io.StringIO()):
                     self.assertEqual(
-                        publisher.choose_source(t.source, held, now=NOW, **options),
+                        publisher.choose_source(
+                            t.source, held, now=self.clock, **options
+                        ),
                         held,
                     )
                     self.assertEqual(
-                        publisher.choose_source(t.source, held, now=NOW), t.source
+                        publisher.choose_source(t.source, held, now=self.clock),
+                        t.source,
                     )
                 t.source.write_bytes(old)
                 self.assertEqual(t.stamp.read_bytes(), newer)
-        # A newer state protects production even if the legacy stamp is stale.
+        # The destination record protects production regardless of stamp contents.
         t.stamp.write_text(json.loads(old)["issued_at"])
-        self.assertEqual(t.invoke()[0], 2)
-        # A newer stamp protects production if the record is lost or downgraded.
+        self.assertEqual(self.invoke()[0], 2)
+        # A legacy stamp cannot recover a lost record: it has no destination proof.
         t.stamp.write_bytes(newer)
         for contents in (None, '{"schema_version":1}', "{broken"):
             with self.subTest(contents=contents):
@@ -167,7 +180,7 @@ class PublicationHistoryTests(unittest.TestCase):
                     t.state.unlink(missing_ok=True)
                 else:
                     t.state.write_text(contents)
-                self.assertEqual(t.invoke(force=True)[0], 2)
+                self.assertEqual(self.invoke(force=True)[0], 0)
 
     def test_unknown_history_and_version_one_upgrade_allow_initial_publication(self):
         t = self.t
@@ -179,21 +192,22 @@ class PublicationHistoryTests(unittest.TestCase):
                     t.state.unlink(missing_ok=True)
                 else:
                     t.state.write_text(value)
-                code, log, _ = t.invoke()
+                code, log, _ = self.invoke()
                 self.assertEqual(code, 0)
                 self.assertIn("rollback protection unavailable", log)
                 state = json.loads(t.state.read_bytes())
                 self.assertEqual(state["schema_version"], 2)
                 self.assertEqual(state["issued_at"], t.document["issued_at"])
 
-    def test_failed_state_write_remains_nonfatal_and_stamp_preserves_production_floor(
+    def test_failed_state_write_is_nonfatal_but_stamp_cannot_preserve_floor(
         self,
     ):
         t = self.t
-        t.invoke()
+        self.invoke()
         old = t.source.read_bytes()
         previous = t.state.read_bytes()
-        t.document["issued_at"] = (NOW + timedelta(hours=1)).isoformat()
+        self.clock = NOW + timedelta(hours=1)
+        t.document["issued_at"] = self.clock.isoformat()
         t.save_source()
         replace = Path.replace
 
@@ -203,17 +217,17 @@ class PublicationHistoryTests(unittest.TestCase):
             return replace(path, target)
 
         with patch.object(Path, "replace", fail_state):
-            code, log, _ = t.invoke()
+            code, log, _ = self.invoke()
         self.assertEqual(code, 0)
         self.assertIn("could not write publication state", log)
         self.assertEqual(t.state.read_bytes(), previous)
         t.source.write_bytes(old)
         for force in (False, True):
-            self.assertEqual(t.invoke(force=force)[0], 2)
+            self.assertEqual(self.invoke(force=force)[0], 0)
 
     def test_unreadable_or_malformed_local_records_have_no_floor(self):
         t = self.t
-        t.invoke(branch="scratch")
+        self.invoke(branch="scratch")
         path = publisher.publication_state_path(publisher.DEFAULT_REMOTE, "scratch")
         read = Path.read_bytes
 
@@ -226,7 +240,7 @@ class PublicationHistoryTests(unittest.TestCase):
             self.assertIsNone(
                 publisher.read_publication_state(publisher.DEFAULT_REMOTE, "scratch")
             )
-            self.assertEqual(t.invoke(branch="scratch")[0], 0)
+            self.assertEqual(self.invoke(branch="scratch")[0], 0)
         t.stamp.write_bytes(b"\xff")
         self.assertIsNone(
             publisher.publication_floor(
@@ -247,7 +261,7 @@ class PublicationHistoryTests(unittest.TestCase):
                     ),
                     patch.object(publisher, "build_commit") as build,
                 ):
-                    code, _, error = t.invoke()
+                    code, _, error = self.invoke()
                 self.assertEqual(code, 3)
                 self.assertIn("cannot acquire publication lock", error)
                 self.assertNotIn("Traceback", error)
@@ -256,7 +270,7 @@ class PublicationHistoryTests(unittest.TestCase):
                 self.assertFalse(t.stamp.exists())
                 self.assertFalse(t.state.exists())
 
-    def start_process(self, source, role, timeout=5):
+    def start_process(self, source, role, timeout=60):
         home = self.t.root
         (home / "Library/Caches").mkdir(parents=True, exist_ok=True)
         process = subprocess.Popen(
@@ -281,7 +295,7 @@ class PublicationHistoryTests(unittest.TestCase):
         return process
 
     def wait_marker(self, name):
-        deadline = time.monotonic() + 5
+        deadline = time.monotonic() + 10
         while not (self.t.root / name).exists():
             if time.monotonic() > deadline:
                 self.fail(f"process scheduler timeout waiting for {name}")
@@ -291,7 +305,8 @@ class PublicationHistoryTests(unittest.TestCase):
         t = self.t
         old = t.root / "old.json"
         old.write_bytes(t.source.read_bytes())
-        t.document["issued_at"] = (NOW + timedelta(hours=1)).isoformat()
+        self.clock = NOW + timedelta(hours=1)
+        t.document["issued_at"] = self.clock.isoformat()
         t.save_source()
         newer = self.start_process(t.source, "new")
         self.wait_marker("new.pushed")

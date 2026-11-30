@@ -189,7 +189,7 @@ class PublisherTownCardTest(unittest.TestCase):
         for name in ("current.json", "daily.json", "hourly.json"):
             self.assertEqual(self.trees[-1][name], (self.staged / name).read_bytes())
         self.assertEqual(
-            json.loads(self.trees[-1]["forecast.json"])["publisher_version"], "2.4.1"
+            json.loads(self.trees[-1]["forecast.json"])["publisher_version"], "2.4.2"
         )
 
     def test_single_card_build_and_one_commit_contains_all_documents(self):
@@ -326,7 +326,7 @@ class PublisherTownCardTest(unittest.TestCase):
                 )
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(
-                    json.loads(result.stdout)["publisher_version"], "2.4.1"
+                    json.loads(result.stdout)["publisher_version"], "2.4.2"
                 )
                 self.assertIn(
                     "ZoneInfoNotFoundError" if helper else "ModuleNotFoundError",
@@ -1264,8 +1264,8 @@ class PublisherTownCardTest(unittest.TestCase):
         self.assertEqual(self.state.read_bytes(), previous)
         self.assertIn("could not write publication state", out.getvalue())
         self.assertEqual(
-            sorted(p.name for p in self.state.parent.glob("*.json")),
-            [self.state.name],
+            sorted(p.name for p in self.state.parent.iterdir()),
+            sorted([self.state.name, self.state.with_suffix(".lock").name]),
         )
 
     def test_fingerprint_excludes_only_owned_top_level_publication_times(self):
