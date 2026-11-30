@@ -55,7 +55,7 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
-PUBLISHER_VERSION = "2.4.1"
+PUBLISHER_VERSION = "2.4.2"
 OBSERVATION_MAX_AGE_SECONDS = 1800
 SUPPORTED_TOWN_CARD_API_VERSION = 4
 CONTRACT_VERSION = 2
@@ -70,7 +70,7 @@ LOCATION_DECIMAL = re.compile(
     r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?\Z"
 )
 MAX_SAFE_INTEGER = 2**53 - 1
-PUBLICATION_LOCK_TIMEOUT_S = 30
+PUBLICATION_LOCK_TIMEOUT_S = 600
 
 STAMP = (
     Path.home() / "Library/Application Support/grounded-weather-forecast/last-published"
@@ -153,19 +153,34 @@ def _validated_snapshot(
 
 
 def remember_good(
-    source: Path, held: Path = HELD_GOOD, *, now: datetime | None = None
+    source: Path,
+    held: Path = HELD_GOOD,
+    *,
+    now: datetime | None = None,
+    remote: str = DEFAULT_REMOTE,
+    branch: str = DEFAULT_BRANCH,
 ) -> None:
     """Keep a station-valid ready document, independently of push success."""
     expected_location = configured_station_location()
     content, document = _read_document(source)
     if document.get("status") != "ready":
         raise RefusedError("only a ready forecast may enter the hold cache")
-    prepare_publishable_forecast(
-        document,
-        now if now is not None else datetime.now(UTC),
-        expected_location=expected_location,
-    )
+    clock = now if now is not None else datetime.now(UTC)
+    prepare_publishable_forecast(document, clock, expected_location=expected_location)
+    _check_selection_issue(document, clock, remote, branch)
     _write_held_snapshot(content, held)
+
+
+def _check_selection_issue(
+    document: dict[str, Any], clock: datetime, remote: str, branch: str
+) -> None:
+    """Keep known rollbacks and future input out of the shared hold cache."""
+    issued = datetime.fromisoformat(
+        _normalise_timestamp(document.get("issued_at"), "issued_at")
+    )
+    refuse_future_issue(issued, clock)
+    state = read_publication_state(remote, branch, now=clock)
+    refuse_rollback(issued, publication_floor(remote, branch, state))
 
 
 def choose_source(
@@ -206,6 +221,7 @@ def choose_source(
         content, candidate_doc = _validated_snapshot(
             candidate, clock, expected_location
         )
+        _check_selection_issue(candidate_doc, clock, remote, branch)
     except RefusedError as exc:
         _log(
             f"rejected incoming document {candidate}: {exc}; checking the held snapshot"
@@ -234,7 +250,7 @@ def choose_source(
         if age > max_age_seconds:
             raise RefusedError(f"held document too old ({age / 3600:.1f}h)")
         floor = publication_floor(
-            remote, branch, read_publication_state(remote, branch)
+            remote, branch, read_publication_state(remote, branch, now=clock)
         )
         refuse_rollback(issued, floor)
         prepare_publishable_forecast(
@@ -1268,7 +1284,9 @@ class PublicationState:
     issued_at: str
 
 
-def read_publication_state(remote: str, branch: str) -> PublicationState | None:
+def read_publication_state(
+    remote: str, branch: str, *, now: datetime | None = None
+) -> PublicationState | None:
     path = publication_state_path(remote, branch)
     try:
         state = strict_json_loads(path.read_bytes(), path)
@@ -1292,6 +1310,14 @@ def read_publication_state(remote: str, branch: str) -> PublicationState | None:
             issued_at = _normalise_timestamp(state.get("issued_at"), "state.issued_at")
         except RefusedError:
             return None
+        try:
+            refuse_future_issue(
+                datetime.fromisoformat(issued_at),
+                now if now is not None else datetime.now(UTC),
+            )
+        except RefusedError as exc:
+            _log(f"warning: ignoring future-dated publication state {path}: {exc}")
+            return None
         return PublicationState(fingerprint, issued_at)
     return None
 
@@ -1299,18 +1325,18 @@ def read_publication_state(remote: str, branch: str) -> PublicationState | None:
 def publication_floor(
     remote: str, branch: str, state: PublicationState | None
 ) -> datetime | None:
-    """The newest trustworthy local issue time for this exact destination."""
-    floors = [datetime.fromisoformat(state.issued_at)] if state is not None else []
-    if remote == DEFAULT_REMOTE and branch == DEFAULT_BRANCH:
-        try:
-            stamped = _normalise_timestamp(
-                STAMP.read_text(encoding="utf-8").strip(), "stamp"
-            )
-        except (OSError, UnicodeError, RefusedError):
-            pass
-        else:
-            floors.append(datetime.fromisoformat(stamped))
-    return max(floors) if floors else None
+    """Use only the destination-validated record; bare stamps lack provenance."""
+    return datetime.fromisoformat(state.issued_at) if state is not None else None
+
+
+def refuse_future_issue(issued: datetime, clock: datetime) -> None:
+    ahead = (issued - clock).total_seconds()
+    if ahead > CLOCK_SKEW_TOLERANCE_SECONDS:
+        raise RefusedError(
+            f"issued_at {issued.isoformat()} is {ahead:.6f}s in the future; "
+            f"maximum clock skew is {CLOCK_SKEW_TOLERANCE_SECONDS}s "
+            f"at {clock.isoformat()}"
+        )
 
 
 def refuse_rollback(issued: datetime, floor: datetime | None) -> None:
@@ -1392,13 +1418,35 @@ def write_publication_state(
 
 
 def write_stamp(issued_at: str) -> None:
+    """Atomically update the production monitor stamp, never a rollback floor."""
+    partial = None
     try:
         STAMP.parent.mkdir(parents=True, exist_ok=True)
-        STAMP.write_text(f"{issued_at}\n", encoding="utf-8")
+        try:
+            mode = stat.S_IMODE(STAMP.stat().st_mode)
+        except FileNotFoundError:
+            mode = 0o644
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=STAMP.parent,
+            prefix=f".{STAMP.name}.",
+            delete=False,
+        ) as output:
+            partial = Path(output.name)
+            os.fchmod(output.fileno(), mode)
+            output.write(f"{issued_at}\n")
+        partial.replace(STAMP)
     except OSError as exc:
         # This legacy issue-time stamp is retained for production observers.
         # Publication deduplication uses the separate fingerprint state.
         _log(f"warning: could not write stamp {STAMP}: {exc}")
+    finally:
+        if partial is not None:
+            try:
+                partial.unlink(missing_ok=True)
+            except OSError as exc:
+                _log(f"warning: could not remove temporary stamp {partial}: {exc}")
 
 
 @dataclass(frozen=True)
@@ -1495,14 +1543,17 @@ def run_with_receipt(
     try:
         with nullcontext() if no_push else publication_lock(remote, branch):
             if not no_push:
-                state = read_publication_state(remote, branch)
+                clock = now if now is not None else datetime.now(UTC)
+                issued = datetime.fromisoformat(issued_at)
+                refuse_future_issue(issued, clock)
+                state = read_publication_state(remote, branch, now=clock)
                 floor = publication_floor(remote, branch, state)
                 if floor is None:
                     _log(
                         f"no trustworthy publication history for {remote} {branch}; "
                         "local rollback protection unavailable"
                     )
-                refuse_rollback(datetime.fromisoformat(issued_at), floor)
+                refuse_rollback(issued, floor)
                 if not force and state is not None and state.fingerprint == fingerprint:
                     _log(f"{issued_at}: publication state unchanged; skipping")
                     return PublicationResult(0, "unchanged")
