@@ -55,7 +55,7 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
-PUBLISHER_VERSION = "2.4.2"
+PUBLISHER_VERSION = "2.4.3"
 OBSERVATION_MAX_AGE_SECONDS = 1800
 SUPPORTED_TOWN_CARD_API_VERSION = 4
 CONTRACT_VERSION = 2

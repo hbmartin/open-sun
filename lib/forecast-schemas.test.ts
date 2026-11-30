@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest"
 import { makeDailyRow, makeForecastDocument, makeHourlyRow } from "@/lib/__fixtures__/forecast"
 import { ForecastDocumentSchema } from "@/lib/forecast-schemas"
+import { FORECAST_DAILY_VARIABLES, FORECAST_HOURLY_VARIABLES } from "@/lib/forecast-variables"
 
 function parse(overrides: Record<string, unknown> = {}) {
   return ForecastDocumentSchema.safeParse(makeForecastDocument(overrides))
@@ -11,6 +12,14 @@ function parseHourly(overrides: Record<string, unknown>) {
 }
 
 describe("ForecastDocumentSchema", () => {
+  it("keeps dependency-free diagnostic lists equal to the actual schema fields", () => {
+    expect(FORECAST_HOURLY_VARIABLES).toEqual(
+      Object.keys(ForecastDocumentSchema.shape.hourly.element.shape.values.shape),
+    )
+    expect(FORECAST_DAILY_VARIABLES).toEqual(
+      Object.keys(ForecastDocumentSchema.shape.daily.element.shape.values.shape),
+    )
+  })
   it.each([1, 2])("continues accepting published schema version %i", (schema_version) => {
     expect(parse({ schema_version }).success).toBe(true)
   })

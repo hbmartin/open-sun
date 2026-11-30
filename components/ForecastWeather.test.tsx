@@ -100,6 +100,72 @@ describe("ForecastWeather", () => {
     },
   )
 
+  it.each([
+    ["pop", ForecastMetric.POP],
+    ["precip_sum_in", ForecastMetric.PRECIP],
+  ] as const)("accepts quantile-backed daily %s without a point value", (variable, selected) => {
+    const forecast = ok({
+      daily: [
+        makeDailyRow({
+          values: { ...makeDailyRow().values, [variable]: null },
+          quantiles: { [variable]: { "0.2": 0.1, "0.8": 0.3 } },
+        }),
+      ],
+    })
+    for (const metric of Object.values(ForecastMetric)) {
+      expect(provenance(render(forecast, metric)).textContent).not.toContain(
+        "Some displayed forecast values",
+      )
+    }
+    expect(render(forecast, selected)).not.toContain("No value")
+    if (forecast.kind !== "ok") throw new Error("expected fixture forecast")
+    expect(forecast.forecast.info.health.outputs.daily.missingByVariable).toEqual({ [variable]: 1 })
+    expect(forecast.forecast.displayedOutputHealth.daily.availableValues).toBe(5)
+    if (variable === "pop") expect(render(forecast, selected)).toContain("—")
+  })
+
+  it("warns on every tab when a later day lacks humidity and wind ranges", () => {
+    const forecast = ok({
+      daily: [makeDailyRow(), makeDailyRow({ date_local: "2026-08-06", lead_days: 1 })],
+    })
+    if (forecast.kind !== "ok") throw new Error("expected fixture forecast")
+    expect(forecast.forecast.info.health.outputs.status).toBe("complete")
+    expect(forecast.forecast.displayedOutputHealth.daily).toEqual({
+      rows: 2,
+      expectedValues: 10,
+      availableValues: 8,
+      missingByVariable: { humidity: 1, wind: 1 },
+    })
+    for (const metric of Object.values(ForecastMetric)) {
+      expect(provenance(render(forecast, metric)).textContent).toContain(
+        "Some displayed forecast values are unavailable",
+      )
+    }
+    expect(render(forecast, ForecastMetric.HUMIDITY)).toContain("No value")
+    expect(render(forecast, ForecastMetric.WIND)).toContain("No value")
+  })
+
+  it("treats zero points and zero-width daily ranges as available", () => {
+    const forecast = ok({
+      hourly: [
+        makeHourlyRow({
+          values: { temp_f: 0, humidity_pct: 0, wind_speed_mph: 0, pop: 0, precip_in: 0 },
+        }),
+      ],
+      daily: [
+        makeDailyRow({
+          values: { temp_max_f: 0, temp_min_f: 0, pop: 0, precip_sum_in: 0 },
+          quantiles: {},
+        }),
+      ],
+    })
+    for (const metric of Object.values(ForecastMetric)) {
+      const markup = render(forecast, metric)
+      expect(provenance(markup).textContent).not.toContain("Some displayed forecast values")
+      expect(markup).not.toContain("No value")
+    }
+  })
+
   it.each(["dew_point_f", "wind_gust_mph", "pressure_sea_inhg"])(
     "keeps Forecast neutral when only hidden %s is absent",
     (variable) => {

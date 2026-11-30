@@ -1,3 +1,5 @@
+// @vitest-environment jsdom
+
 import type { ForecastFetchResult } from "@/lib/types"
 import { renderToStaticMarkup } from "react-dom/server"
 import { describe, expect, it } from "vitest"
@@ -22,6 +24,16 @@ function ok(overrides: Record<string, unknown> = {}): ForecastFetchResult {
     kind: "ok",
     forecast: mapForecastDocument(parsedForecastDocument(overrides), NOW),
   }
+}
+
+function ageLine(markup: string) {
+  const container = document.createElement("div")
+  container.innerHTML = markup
+  const paragraph = [...container.querySelectorAll("p")].find((p) =>
+    p.textContent?.startsWith("Issued "),
+  )
+  if (!paragraph) throw new Error("missing issue-age line")
+  return paragraph
 }
 
 describe("ForecastInfo", () => {
@@ -59,8 +71,15 @@ describe("ForecastInfo", () => {
     const markup = render(
       ok({ issued_at: "2026-08-05T10:00:00+00:00", observation_at: "2026-08-05T09:59:00Z" }),
     )
-    expect(markup).toContain("Issued 6h ago (stale)")
+    expect(ageLine(markup).textContent).toBe("Issued 6h ago (stale)")
+    expect(ageLine(markup).classList.contains("text-amber-600")).toBe(true)
+  })
+
+  it("keeps the fresh age line neutral even when evidence is amber", () => {
+    const markup = render(ok())
     expect(markup).toContain("text-amber-600")
+    expect(ageLine(markup).classList.contains("text-amber-600")).toBe(false)
+    expect(ageLine(markup).classList.contains("text-gray-700")).toBe(true)
   })
 
   it("marks an expired document as a possible publisher outage", () => {
@@ -68,6 +87,8 @@ describe("ForecastInfo", () => {
       ok({ issued_at: "2026-08-04T10:00:00+00:00", observation_at: "2026-08-04T09:59:00Z" }),
     )
     expect(markup).toContain("publisher may be down")
+    expect(ageLine(markup).textContent).toContain("(expired)")
+    expect(ageLine(markup).classList.contains("text-amber-600")).toBe(true)
   })
 
   it("says so when the document predates selection-reason reporting", () => {
@@ -150,7 +171,7 @@ describe("ForecastInfo", () => {
 
   it.each([
     ["2026-08-05T15:35:59.999999Z", "less than 1 second"],
-    ["2026-08-05T15:06:00.000001Z", "29 minutes"],
+    ["2026-08-05T15:06:00.000001Z", "29 minutes 59 seconds"],
     ["2026-08-05T13:36:00Z", "2 hours"],
     ["2026-08-03T15:36:00Z", "2 days"],
   ])("describes observation %s by its age at issue time", (observation_at, age) => {
@@ -164,6 +185,12 @@ describe("ForecastInfo", () => {
     if (forecast.kind !== "ok") throw new Error("expected fixture forecast")
     forecast.forecast.info.health.observation.maxAgeSeconds = 3600
     expect(render(forecast)).toContain("less than 1 hour old at issue time")
+    forecast.forecast.info.health.observation.maxAgeSeconds = 5400
+    expect(render(forecast)).toContain("less than 1 hour 30 minutes old at issue time")
+    forecast.forecast.info.health.observation.maxAgeSeconds = 5400.125
+    expect(render(forecast)).toContain(
+      "less than 1 hour 30 minutes 0.125 seconds old at issue time",
+    )
   })
 
   it("labels document-wide counts and pluralizes both hourly and daily warnings", () => {
@@ -183,7 +210,7 @@ describe("ForecastInfo", () => {
     expect(markup).toContain("Published document: 2 hourly rows")
     expect(markup).toContain("1 hourly pressure value unavailable")
     expect(markup).toContain("2 daily high temperature values unavailable")
-    expect(markup).toContain("Evidence and method summaries cover accepted display rows")
+    expect(markup).toContain("Evidence and method summaries cover surviving display rows")
     expect(render(ok({ daily: [makeDailyRow({ values: {} })] }))).toContain(
       "1 daily high temperature value unavailable",
     )

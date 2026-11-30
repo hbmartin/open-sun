@@ -1,6 +1,6 @@
 import type { ForecastDocument } from "@/lib/forecast-schemas"
-import type { ForecastHourData } from "@/lib/types"
-import { FORECAST_DAILY_VARIABLES, FORECAST_HOURLY_VARIABLES } from "@/lib/forecast-schemas"
+import type { ForecastDayData, ForecastHourData } from "@/lib/types"
+import { FORECAST_DAILY_VARIABLES, FORECAST_HOURLY_VARIABLES } from "@/lib/forecast-variables"
 import { ForecastMetric } from "@/lib/types"
 import { describeDuration } from "@/lib/utils"
 // oxlint-disable unicorn/no-null -- Match the public JSON contract for unavailable observation ages.
@@ -32,7 +32,7 @@ export const OBSERVATION_MAX_AGE_SECONDS = 1800
 
 function productHealth(
   rows: { values: Record<string, number | null | undefined> }[],
-  variables: string[],
+  variables: readonly string[],
 ): ProductHealth {
   const missing: Record<string, number> = {}
   for (const variable of variables) {
@@ -100,22 +100,28 @@ export function forecastHealth(document: ForecastDocument): ForecastHealth {
 /** Only surviving display slots and the five selectable metrics affect Forecast warnings. */
 export function displayedOutputHealth(
   hours: ForecastHourData[],
-  daily: ForecastDocument["daily"],
+  days: ForecastDayData[],
 ): OutputHealth {
+  const metrics = Object.values(ForecastMetric)
   return outputHealth(
     productHealth(
       hours.map((hour) => ({
-        values: {
-          temp: hour.temp,
-          humidity: hour.humidity,
-          wind: hour.wind,
-          precip: hour.precip,
-          pop: hour.pop,
-        },
+        values: Object.fromEntries(metrics.map((metric) => [metric, hour[metric]])),
       })),
-      Object.values(ForecastMetric),
+      metrics,
     ),
-    productHealth(daily, FORECAST_DAILY_VARIABLES),
+    productHealth(
+      days.map((day) => ({
+        values: Object.fromEntries(
+          metrics.map((metric) => {
+            const low = day[`min_${metric}`]
+            const high = day[`max_${metric}`]
+            return [metric, Number.isFinite(low) && Number.isFinite(high) ? low : undefined]
+          }),
+        ),
+      })),
+      metrics,
+    ),
   )
 }
 

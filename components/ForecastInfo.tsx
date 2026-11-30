@@ -121,9 +121,9 @@ function HealthCard({ info }: { info: ForecastInfoData }) {
       <Note>
         Model approval, observation availability, and output completeness are checked separately. A
         new document is published every hour; an observation must be less than{" "}
-        {describeDuration(health.observation.maxAgeSeconds)} old at issue time to count as recent.
-        Output counts cover all published rows and fields, including values not displayed in
-        Forecast.
+        {describeDuration(health.observation.maxAgeSeconds, { exact: true })} old at issue time to
+        count as recent. Output counts cover all published rows and fields, including values not
+        displayed in Forecast.
       </Note>
     </Card>
   )
@@ -159,7 +159,7 @@ function EvidenceCard({ info }: { info: ForecastInfoData }) {
         values.
       </Line>
       <Note>
-        Evidence and method summaries cover accepted display rows. Values without a release id came
+        Evidence and method summaries cover surviving display rows. Values without a release id came
         from fallbacks; their day labels show grayed in the forecast.
       </Note>
     </Card>

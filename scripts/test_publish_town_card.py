@@ -189,8 +189,36 @@ class PublisherTownCardTest(unittest.TestCase):
         for name in ("current.json", "daily.json", "hourly.json"):
             self.assertEqual(self.trees[-1][name], (self.staged / name).read_bytes())
         self.assertEqual(
-            json.loads(self.trees[-1]["forecast.json"])["publisher_version"], "2.4.2"
+            json.loads(self.trees[-1]["forecast.json"])["publisher_version"], "2.4.3"
         )
+
+    def test_fractional_source_hours_survive_actual_publication(self):
+        self.document["issued_at"] = (
+            datetime.fromisoformat(self.document["issued_at"])
+            .replace(microsecond=123456)
+            .isoformat()
+        )
+        for row in self.document["hourly"]:
+            row["valid_time"] = (
+                datetime.fromisoformat(row["valid_time"])
+                .replace(microsecond=123456)
+                .isoformat()
+            )
+        self.save_source()
+        self.assertEqual(self.invoke()[0], 0)
+        self.assert_core_files(card=True)
+        forecast = json.loads(self.trees[-1]["forecast.json"])
+        card = json.loads(self.trees[-1]["town-card.json"])
+        self.assertEqual(
+            forecast["hourly"][0]["valid_time"],
+            self.document["hourly"][0]["valid_time"],
+        )
+        self.assertEqual(card["forecast"]["issued_at"], self.document["issued_at"])
+        self.assertEqual(
+            [hour["temp_f"] for hour in card["forecast"]["hours"]],
+            [row["values"]["temp_f"] for row in forecast["hourly"]],
+        )
+        self.assertTrue(all(hour["bands"] for hour in card["forecast"]["hours"]))
 
     def test_single_card_build_and_one_commit_contains_all_documents(self):
         with patch.object(
@@ -326,7 +354,7 @@ class PublisherTownCardTest(unittest.TestCase):
                 )
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(
-                    json.loads(result.stdout)["publisher_version"], "2.4.2"
+                    json.loads(result.stdout)["publisher_version"], "2.4.3"
                 )
                 self.assertIn(
                     "ZoneInfoNotFoundError" if helper else "ModuleNotFoundError",
