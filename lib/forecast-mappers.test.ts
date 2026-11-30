@@ -347,12 +347,12 @@ describe("mapForecastDocument", () => {
   })
 
   describe("displayed output health", () => {
-    it("counts five hourly and four daily values and stays JSON serializable", () => {
+    it("counts five hourly points and five daily ranges and stays JSON serializable", () => {
       const forecast = mapDocument()
       expect(forecast.displayedOutputHealth).toEqual({
         status: "complete",
         hourly: { rows: 1, expectedValues: 5, availableValues: 5, missingByVariable: {} },
-        daily: { rows: 1, expectedValues: 4, availableValues: 4, missingByVariable: {} },
+        daily: { rows: 1, expectedValues: 5, availableValues: 5, missingByVariable: {} },
       })
       expect(() => JSON.stringify(forecast)).not.toThrow()
     })
@@ -391,6 +391,26 @@ describe("mapForecastDocument", () => {
   })
 
   describe("info", () => {
+    it("counts only surviving rows in ordinary duplicate evidence and method summaries", () => {
+      const discarded = makeHourlyRow({
+        methods: { temp_f: "discarded" },
+        selection_reasons: { temp_f: "discarded reason" },
+      })
+      const replacement = makeHourlyRow({
+        release_ids: {},
+        methods: { temp_f: "survives" },
+        selection_reasons: { temp_f: "surviving reason" },
+      })
+      const forecast = mapDocument({
+        hourly: [discarded, replacement],
+        daily: [makeDailyRow({ methods: {}, selection_reasons: {} })],
+      })
+      expect(forecast.info.evidenceCoverage.hourly).toBe(0)
+      expect(forecast.info.methodCounts).toEqual([{ name: "survives", count: 1 }])
+      expect(forecast.info.reasonCounts).toEqual([{ name: "surviving reason", count: 1 }])
+      expect(forecast.info.health.outputs.hourly.rows).toBe(2)
+      expect(forecast.displayedOutputHealth.hourly.rows).toBe(1)
+    })
     it("carries the model-state fields onto the summary", () => {
       const info = mapDocument().info
       expect(info.status).toBe("ready")

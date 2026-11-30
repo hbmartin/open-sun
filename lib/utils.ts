@@ -124,22 +124,22 @@ export function describeAge(ageHours: number): string {
 }
 
 /** An elapsed duration, without an "ago" suffix or rounding across a health cutoff. */
-export function describeDuration(seconds: number): string {
-  if (seconds > 0 && seconds < 1) return "less than 1 second"
-  let divisor = 1
-  let unit = "second"
-  if (seconds >= 86_400) {
-    divisor = 86_400
-    unit = "day"
-  } else if (seconds >= 3600) {
-    divisor = 3600
-    unit = "hour"
-  } else if (seconds >= 60) {
-    divisor = 60
-    unit = "minute"
+export function describeDuration(seconds: number, { exact = false } = {}): string {
+  if (!exact && seconds > 0 && seconds < 1) return "less than 1 second"
+  let remaining = exact ? Number(seconds.toFixed(6)) : Math.floor(seconds)
+  const parts: string[] = []
+  for (const [divisor, unit] of [
+    [86_400, "day"],
+    [3600, "hour"],
+    [60, "minute"],
+  ] as const) {
+    const count = Math.floor(remaining / divisor)
+    if (count > 0) parts.push(`${count} ${unit}${count === 1 ? "" : "s"}`)
+    remaining -= count * divisor
   }
-  const count = Math.floor(seconds / divisor)
-  return `${count} ${unit}${count === 1 ? "" : "s"}`
+  const remainder = exact ? Number(remaining.toFixed(6)) : remaining
+  if (remainder > 0) parts.push(`${remainder} second${remainder === 1 ? "" : "s"}`)
+  return parts.length > 0 ? parts.join(" ") : "0 seconds"
 }
 
 export function formatMetricValue(value: number, precision: number): string {

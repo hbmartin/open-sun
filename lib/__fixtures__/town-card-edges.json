@@ -579,5 +579,47 @@
     "temp_f": 50,
     "card_outlook": null,
     "ui_outlook": "Clear skies this morning and this afternoon."
-  }
+  },
+  "fractional_hours": [
+    {
+      "name": "microsecond hour",
+      "valid_time": "2026-10-22T13:00:00.000123+00:00",
+      "card_index": 0
+    },
+    {
+      "name": "equivalent offset",
+      "valid_time": "2026-10-22T06:00:00.000123-07:00",
+      "card_index": 0
+    },
+    {
+      "name": "fraction just below next second",
+      "valid_time": "2026-10-22T13:00:00.999999Z",
+      "card_index": 0
+    },
+    {
+      "name": "nonzero minute stays unmatched",
+      "valid_time": "2026-10-22T13:01:00.000123Z",
+      "card_index": null
+    },
+    {
+      "name": "nonzero second stays unmatched",
+      "valid_time": "2026-10-22T13:00:01.000123Z",
+      "card_index": null
+    },
+    {
+      "name": "before window",
+      "valid_time": "2026-10-22T12:00:00.999999Z",
+      "card_index": null
+    },
+    {
+      "name": "last window hour",
+      "valid_time": "2026-10-23T12:00:00.000123Z",
+      "card_index": 23
+    },
+    {
+      "name": "after window",
+      "valid_time": "2026-10-23T13:00:00.000123Z",
+      "card_index": null
+    }
+  ]
 }

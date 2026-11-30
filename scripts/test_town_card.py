@@ -307,6 +307,60 @@ class TownCardTest(unittest.TestCase):
         self.assertEqual(hour["temp_f"], 99)
         self.assertTrue(any("values" in message for message in diagnostics))
 
+    def test_shared_fractional_hour_keys_preserve_values_and_timestamp_precision(self):
+        for case in EDGES["fractional_hours"]:
+            with self.subTest(name=case["name"]):
+                forecast = self.forecast()
+                row = forecast["hourly"][0]
+                row["valid_time"] = case["valid_time"]
+                forecast["hourly"] = [row]
+                forecast["issued_at"] = (
+                    instant(forecast["issued_at"])
+                    .replace(microsecond=123456)
+                    .isoformat()
+                )
+                view = build_town_card(forecast, None)["forecast"]
+                self.assertEqual(view["issued_at"], forecast["issued_at"])
+                populated = [
+                    index
+                    for index, hour in enumerate(view["hours"])
+                    if hour["temp_f"] is not None
+                ]
+                index = case["card_index"]
+                self.assertEqual(populated, [] if index is None else [index])
+                if index is not None:
+                    self.assertEqual(
+                        view["hours"][index]["temp_f"], row["values"]["temp_f"]
+                    )
+                    self.assertEqual(
+                        view["hours"][index]["bands"], bands(row["quantiles"]["temp_f"])
+                    )
+                self.assertTrue(
+                    all(
+                        instant(hour["valid_time"]).microsecond == 0
+                        for hour in view["hours"]
+                    )
+                )
+
+    def test_fractional_duplicate_keys_keep_last_usable_row_and_original_solar_instant(
+        self,
+    ):
+        forecast = self.forecast()
+        first = forecast["hourly"][0]
+        later = copy.deepcopy(first)
+        later["valid_time"] = (
+            instant(first["valid_time"]).replace(microsecond=123456).isoformat()
+        )
+        later["values"]["temp_f"] = 99
+        forecast["hourly"] = [first, later, dict(later, values=[], quantiles={})]
+        with patch("town_card.is_daytime", return_value=True) as daytime:
+            hour = build_town_card(forecast, None)["forecast"]["hours"][0]
+        self.assertEqual(hour["temp_f"], 99)
+        self.assertEqual(hour["bands"], bands(later["quantiles"]["temp_f"]))
+        self.assertEqual(
+            daytime.call_args.args, (instant(later["valid_time"]), *PUBLIC_LOCATION)
+        )
+
     def test_condition_only_duplicate_replaces_the_whole_hour(self):
         for case in EDGES["condition_only_duplicates"]:
             with self.subTest(name=case["name"]):

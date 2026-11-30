@@ -76,6 +76,27 @@ function expectBands(actual: QuantileBand[], expected: WireBand[]) {
 }
 
 describe("town-card publisher contracts", () => {
+  it.each(edges.fractional_hours)(
+    "retains fractional row precision in the UI: $name",
+    (testCase) => {
+      const at = new Date(testCase.valid_time)
+      const date = getStationDate(at)
+      const row = documentFor().hourly[0]
+      const mapped = mapForecastDocument(
+        documentFor({
+          hourly: [makeHourlyRow({ ...row, valid_time: testCase.valid_time })],
+          daily: [makeDailyRow({ date_local: date })],
+        }),
+        at,
+      )
+      const hour = mapped.days[0].hours[Number(getStationHour(at))]!
+      expect(hour.validTime).toBe(testCase.valid_time)
+      expect(hour.temp).toBe(row.values.temp_f)
+      expectBands(hour.bands.temp!, fixture.expected.forecast.hours[0].bands)
+      // Python exercises the shared card-window expectations; the UI keeps local-hour bucketing.
+      expect(mapped.displayedOutputHealth.hourly.rows).toBe(1)
+    },
+  )
   it.each(edges.condition_only_duplicates)(
     "uses whole-row last-usable replacement for $name",
     (testCase) => {
@@ -219,6 +240,9 @@ describe("town-card publisher contracts", () => {
             humidity_pct: Number(getStationHour(at)) < 6 ? 30 : 90,
           },
           quantiles: { temp_f: { "0.05": 30 + i, "0.95": 50 + i } },
+          methods: { temp_f: `hour_${i}` },
+          selection_reasons: { temp_f: `reason_${i}` },
+          release_ids: i === 1 ? { temp_f: "overwritten-on-fall-back" } : {},
         }),
       )
       const daily = [...new Set(times.map((at) => getStationDate(at)))].map((day) =>
@@ -251,6 +275,11 @@ describe("town-card publisher contracts", () => {
         fallBack ? ["2026-11-01"] : ["2026-03-08", "2026-03-09"],
       )
       expect(model.summary).toBe("Clear skies overnight, cloudy this morning.")
+      expect(mapped.info.health.outputs.hourly.rows).toBe(24)
+      expect(mapped.displayedOutputHealth.hourly.rows).toBe(retainedIndices.length)
+      expect(mapped.info.evidenceCoverage.hourly).toBe(fallBack ? 0 : 1 / 48)
+      expect(mapped.info.methodCounts.some((entry) => entry.name === "hour_1")).toBe(!fallBack)
+      expect(mapped.info.reasonCounts.some((entry) => entry.name === "reason_1")).toBe(!fallBack)
       if (testCase.name === "fall back") {
         expect(model.points.find((point) => point.offset === 1)?.value).toBe(42)
         expect(mapped.days[0].hours[1]?.validTime).toBe(times[2].toISOString())

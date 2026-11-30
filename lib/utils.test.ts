@@ -18,15 +18,28 @@ describe("describeDuration", () => {
     [39, "39 seconds"],
     [59.999999, "59 seconds"],
     [60, "1 minute"],
-    [1799.999999, "29 minutes"],
+    [1799.999999, "29 minutes 59 seconds"],
     [1800, "30 minutes"],
-    [3599.999999, "59 minutes"],
+    [3599.999999, "59 minutes 59 seconds"],
     [3600, "1 hour"],
-    [86399, "23 hours"],
+    [5400, "1 hour 30 minutes"],
+    [86399, "23 hours 59 minutes 59 seconds"],
     [86400, "1 day"],
     [172800, "2 days"],
+    [172740, "1 day 23 hours 59 minutes"],
   ])("formats %s seconds as %s without rounding into the next unit", (seconds, expected) => {
     expect(describeDuration(seconds)).toBe(expected)
+  })
+  it.each([
+    [0, "0 seconds"],
+    [0.000001, "0.000001 seconds"],
+    [1, "1 second"],
+    [59.999999, "59.999999 seconds"],
+    [60.000001, "1 minute 0.000001 seconds"],
+    [5400.125, "1 hour 30 minutes 0.125 seconds"],
+    [86400.000001, "1 day 0.000001 seconds"],
+  ])("describes the exact %s-second cutoff as %s", (seconds, expected) => {
+    expect(describeDuration(seconds, { exact: true })).toBe(expected)
   })
 })
 

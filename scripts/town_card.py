@@ -303,7 +303,8 @@ def build_card_forecast(
         try:
             row = object_value(raw, field)
             at = instant(row.get("valid_time"), f"{field}.valid_time")
-            if at not in wanted:
+            slot = at.replace(microsecond=0)
+            if slot not in wanted:
                 continue
             values = object_value(row.get("values", {}), f"{field}.values")
         except CardInputError as exc:
@@ -325,7 +326,7 @@ def build_card_forecast(
             or sky is not None
         ):
             # A malformed/empty duplicate must not erase an earlier usable row.
-            rows[at] = (values, intervals, sky)
+            rows[slot] = (values, intervals, sky)
 
     daily = {}
     date_local = published.astimezone(TZ).date().isoformat()

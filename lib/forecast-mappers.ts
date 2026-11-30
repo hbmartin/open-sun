@@ -258,7 +258,7 @@ export function mapForecastDocument(document: ForecastDocument, now: Date): Fore
   )
 
   const hoursByDate = new Map<string, (ForecastHourData | undefined)[]>()
-  const acceptedHourly: ForecastHourlyRow[] = []
+  const rowsBySlot = new Map<string, ForecastHourlyRow>()
   for (const row of document.hourly) {
     const date = getStationDate(new Date(row.valid_time))
     const sunTimes = sunTimesByDate.get(date)
@@ -266,20 +266,21 @@ export function mapForecastDocument(document: ForecastDocument, now: Date): Fore
       // An hourly row outside the daily horizon has nowhere to render.
       continue
     }
-    acceptedHourly.push(row)
     const hour = mapHourlyRow(row, sunTimes.sunrise, sunTimes.sunset)
     const slots =
       hoursByDate.get(date) ??
       (Array.from({ length: HOURS_PER_DAY }) as (ForecastHourData | undefined)[])
     slots[Number(hour.hour)] = hour
     hoursByDate.set(date, slots)
+    rowsBySlot.set(`${date}:${hour.hour}`, row)
   }
 
   const days = document.daily.map((row) => mapDailyRow(row, hoursByDate))
   const displayedHours = days.flatMap((day) => day.hours).filter((hour) => hour !== undefined)
-  // Evidence and method aggregates cover accepted display rows. Document health
+  const survivingHourly = [...rowsBySlot.values()]
+  // Evidence and method aggregates cover surviving display rows. Document health
   // and published row counts deliberately cover the entire publication.
-  const allRows = [...acceptedHourly, ...document.daily]
+  const allRows = [...survivingHourly, ...document.daily]
 
   return withForecastFreshness(
     {
@@ -292,7 +293,7 @@ export function mapForecastDocument(document: ForecastDocument, now: Date): Fore
       ranges: calculateForecastRanges(days),
       // One scale for every expanded day, so their hour bubbles are comparable.
       hourRanges: hourRangesFor(displayedHours),
-      displayedOutputHealth: displayedOutputHealth(displayedHours, document.daily),
+      displayedOutputHealth: displayedOutputHealth(displayedHours, days),
       info: {
         health: forecastHealth(document),
         status: document.status,
@@ -300,7 +301,7 @@ export function mapForecastDocument(document: ForecastDocument, now: Date): Fore
         issuedAt: document.issued_at,
         releaseIds: document.release_ids,
         evidenceCoverage: {
-          hourly: coverageOf(acceptedHourly),
+          hourly: coverageOf(survivingHourly),
           daily: coverageOf(document.daily),
         },
         methodCounts: countsOf(allRows.map((row) => row.methods)),

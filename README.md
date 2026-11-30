@@ -12,7 +12,7 @@ A personal weather-station dashboard built with Next.js. It shows current condit
 - The rendered page is cached by Next.js. A Vercel cron job (see `vercel.json`) hits `GET /api/revalidate?secret=...` hourly, which calls `revalidatePath("/", "layout")` to refresh the cached page.
 - The forecast is fetched from the same page render (`fetchForecastData`), validated against `lib/forecast-schemas.ts`, and mapped by `lib/forecast-mappers.ts`. It never throws: if the publisher is down, stale, or emitting an unrecognised shape, the Forecast tab explains why and the rest of the dashboard is unaffected.
 
-Forecast health is separate from model approval. Publisher 2.4.2 emits a `health`
+Forecast health is separate from model approval. Publisher 2.4.3 emits a `health`
 object to `forecast.json`: observation status (`fresh`, `stale`, `missing`, or
 `invalid`), age in seconds at forecast issue time, and hourly/daily output
 coverage. A station observation is fresh only when it is less than 30 minutes
@@ -29,17 +29,34 @@ not imply the advertised horizon has every timestamp; they describe emitted rows
 The UI derives document health from validated values, including older publishers;
 emitted health metadata is advisory. Info labels completeness and row totals as
 covering the entire published document. Evidence and method summaries instead
-cover accepted display rows. Forecast's completeness warning uses its five
-selectable metrics (temperature, humidity, wind speed, rain amount and rain
-probability) in the final hourly slots after horizon filtering and replacement,
-plus all four daily fields. Missing dew point, gust, pressure, or discarded rows
-therefore appears in Info without making Forecast amber. The warning stays the
-same when switching metric tabs. An empty or wholly unavailable displayed
-product still triggers a warning; counts do not infer missing timestamps.
+cover only surviving display rows after local-hour replacement, including DST
+fall-back collisions. Forecast's completeness warning uses its five selectable
+metrics (temperature, humidity, wind speed, rain amount and rain probability)
+in the final hourly slots and mapped daily ranges. A daily range is available
+only when both bounds are finite; usable rain/POP quantiles can supply the
+bounds without a point value. Days beyond hourly coverage therefore lack
+humidity/wind ranges. A missing POP point still shows a dash in the day badge
+without invalidating a usable POP range. Document health retains its independent
+eight/four raw-field counts; display health counts five points per surviving
+hour and five ranges per day. Missing dew point, gust, or pressure can therefore
+appear in Info without making Forecast amber. Discarded hourly rows affect
+document diagnostics only. The warning stays the same when switching metric
+tabs. An empty or wholly unavailable displayed product still triggers a warning;
+counts do not infer missing timestamps.
 `status: ready` continues to mean model approval and does not suppress observation
 or displayed-output warnings. Observation age at issue time remains fixed while
 the separate document-freshness clock advances. Health reporting does not change
 the existing six-hour hold policy.
+
+Duration labels retain lower-order units, for example “1 hour 30 minutes” and
+“1 day 23 hours 59 minutes”. Age labels floor fractional seconds and retain
+“less than 1 second” for subsecond ages; threshold labels preserve fractional
+seconds through six digits. Numeric health cutoffs are unchanged.
+
+Hourly/daily variable-name lists live in a module without runtime dependencies;
+schema-key tests guard agreement. Client health/provenance helpers do not import
+or construct Zod schemas. Publisher-supplied health remains advisory; consuming
+it as authoritative metadata is deferred.
 
 ## The data pipeline
 
@@ -61,11 +78,11 @@ Both publishers write into **one commit**, because the branch is force-pushed wh
 
 ### Town homepage document
 
-The publisher also writes `town-card.json` in the same data-branch commit. Schema version 2 supplies the Lake Arrowhead town homepage with explicit station identity and units, timestamped observations, daily rainfall, forecast high/low and outlook, and 24 consecutive UTC-hour entries with fractional rain probability and nested 90%/60%/30% temperature intervals. The window starts at the next full hour at publication time, including across DST transitions; absent hours stay null. Observed rainfall keeps its actual local date. A forecast older than 12 hours is omitted while usable station observations remain available.
+The publisher also writes `town-card.json` in the same data-branch commit. Schema version 2 supplies the Lake Arrowhead town homepage with explicit station identity and units, timestamped observations, daily rainfall, forecast high/low and outlook, and 24 consecutive UTC-hour entries with fractional rain probability and nested 90%/60%/30% temperature intervals. The window starts at the next full hour at publication time, including across DST transitions; absent hours stay null. Card matching ignores fractional seconds in UTC hourly keys, so `13:00:00.000123` fills the `13:00:00` slot. It preserves the original instant for daylight calculations and keeps last-usable-duplicate selection. Nonzero minutes/seconds retain their existing unmatched behavior. Forecast timestamps and card issue times retain their precision; emitted card hour keys remain whole-hour timestamps. No wire-schema or helper-API bump is required. Observed rainfall keeps its actual local date. A forecast older than 12 hours is omitted while usable station observations remain available.
 
 `scripts/town_card.py` owns the stdlib-only transformation. Condition thresholds, quantile interpolation, sunrise/sunset, and summary rules follow the UI helpers. The card additionally requires condition evidence and suppresses bands that are not nested, and its next-full-hour UTC window intentionally differs from the UI's current-hour, fixed-local-slot window. Shared document and edge fixtures exercise both Python and the production TypeScript mappers; populated spring/fall fixtures check actual weather values across DST. Run `python3 -m unittest discover -s scripts -t scripts` in addition to `pnpm test`.
 
-Deploy both `publish_forecast.py` and `town_card.py` in the publisher directory, replacing the compatible helper first. Publisher 2.2+ requires integer `TOWN_CARD_API_VERSION = 4`; compatible helper and publisher releases may differ. A missing or unsupported API marker logs the expected/actual API and helper path, then omits the card without retrying an older call signature. Private station configuration is checked before any helper or Git operation; missing, malformed, out-of-area, or mismatched coordinates refuse publication with exit 2 and preserve the previous branch and publication state. Other card failures are optional: a missing helper or timezone database, invalid top-level timestamp, or unexpected card error also logs a warning and omits `town-card.json` while the forecast and station documents publish together. Because each commit replaces the branch tree, omission removes any previous card; consumers must handle a missing file as unavailable. Unexpected failures retain their traceback. API compatibility is checked before resolving helper exports; a helper claiming the supported API but missing or breaking its exports is reported as an unexpected helper failure. Its `CardInputError` export must be a custom `Exception` subclass; built-in classes such as `Exception`, `ValueError`, and `RuntimeError` are rejected so they cannot hide programming-error tracebacks.
+Deploy both `publish_forecast.py` and `town_card.py` in the publisher directory, replacing the compatible helper first. Deploying the publisher alone does not install the fractional-hour matching fix. Publisher 2.2+ requires integer `TOWN_CARD_API_VERSION = 4`; compatible helper and publisher releases may differ. A missing or unsupported API marker logs the expected/actual API and helper path, then omits the card without retrying an older call signature. Private station configuration is checked before any helper or Git operation; missing, malformed, out-of-area, or mismatched coordinates refuse publication with exit 2 and preserve the previous branch and publication state. Other card failures are optional: a missing helper or timezone database, invalid top-level timestamp, or unexpected card error also logs a warning and omits `town-card.json` while the forecast and station documents publish together. Because each commit replaces the branch tree, omission removes any previous card; consumers must handle a missing file as unavailable. Unexpected failures retain their traceback. API compatibility is checked before resolving helper exports; a helper claiming the supported API but missing or breaking its exports is reported as an unexpected helper failure. Its `CardInputError` export must be a custom `Exception` subclass; built-in classes such as `Exception`, `ValueError`, and `RuntimeError` are rejected so they cannot hide programming-error tracebacks.
 
 Card validation recovers usable data with field-specific warnings: a malformed observation becomes null, invalid selected hourly values leave a gap, and a malformed quantile grid removes only that hour's bands. Rows outside the 24-hour window are ignored before weather-field validation. The last usable hourly duplicate wins; the first daily row matching the publication's local date remains authoritative even when empty or malformed. A point temperature may be null while usable uncertainty bands remain present.
 
@@ -223,7 +240,7 @@ publication on the same configured observations.
 
 Useful flags: `publish_forecast.py --dry-run --print` inspects a transformed document without touching git, and `--no-push` always builds the commit locally, even for unchanged output, for `git cat-file -p <sha>^{tree}`. `publish_station.py --print` dumps all three station documents to stdout. `forecast.json` includes `publisher_version`, so a stale deployed publisher is visible from the raw URL alone; helper compatibility is reported separately in diagnostics.
 
-Publisher 2.4.2 skips only when the complete meaningful output is unchanged for the exact destination remote/branch pair. Its SHA-256 fingerprint includes the forecast, station bytes, static branch files, and card contents or absence; only the forecast and card's top-level `published_at` fields are ignored. The publisher prepares comparisons directly from the document objects, keeping station bytes intact and parsing each station document once. Window advancement, forecast expiry, changed readings, and card removal/restoration therefore publish even when `issued_at` stays the same. Unchanged runs with `--include-dir` can skip.
+Publisher 2.4.3 skips only when the complete meaningful output is unchanged for the exact destination remote/branch pair. Its SHA-256 fingerprint includes the forecast, station bytes, static branch files, and card contents or absence; only the forecast and card's top-level `published_at` fields are ignored. The publisher prepares comparisons directly from the document objects, keeping station bytes intact and parsing each station document once. Window advancement, forecast expiry, changed readings, and card removal/restoration therefore publish even when `issued_at` stays the same. Unchanged runs with `--include-dir` can skip.
 
 Publication state lives beside the legacy `last-published` stamp, under `last-published-states/<destination-id>.json`. The destination ID is SHA-256 of compact JSON containing the exact remote and branch strings. Each schema-version-2 record includes that destination, its fingerprint, and the normalized forecast `issued_at`, and is replaced atomically only after a successful push. Alternating destinations retains independent state. Version-1 records are ignored, causing one initial publication per destination after upgrading. Missing, corrupt, unsupported, mismatched, or implausibly future-dated records disable deduplication and local rollback protection. State schema 2 and destination IDs are unchanged in 2.4.2; no state migration is needed. The old singleton `last-published-state.json` remains ignored and can be removed after upgrading all installed publishers.
 
