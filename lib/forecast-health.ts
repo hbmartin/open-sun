@@ -103,6 +103,12 @@ export function displayedOutputHealth(
   days: ForecastDayData[],
 ): OutputHealth {
   const metrics = Object.values(ForecastMetric)
+  const coveredDates = days
+    .filter((day) => day.hours.some((hour) => hour !== undefined))
+    .map((day) => day.date)
+    .toSorted()
+  const firstCoveredDate = coveredDates.at(0)
+  const lastCoveredDate = coveredDates.at(-1)
   const daily: ProductHealth = {
     rows: 0,
     expectedValues: 0,
@@ -110,10 +116,14 @@ export function displayedOutputHealth(
     missingByVariable: {},
   }
   for (const day of days) {
-    const hasHours = day.hours.some((hour) => hour !== undefined)
+    const withinHourlyRange =
+      firstCoveredDate !== undefined &&
+      lastCoveredDate !== undefined &&
+      day.date >= firstCoveredDate &&
+      day.date <= lastCoveredDate
     const expected = metrics.filter(
       (metric) =>
-        hasHours || (metric !== ForecastMetric.HUMIDITY && metric !== ForecastMetric.WIND),
+        withinHourlyRange || (metric !== ForecastMetric.HUMIDITY && metric !== ForecastMetric.WIND),
     )
     const values = Object.fromEntries(
       expected.map((metric) => {

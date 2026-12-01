@@ -1100,7 +1100,9 @@ class PublisherTownCardTest(unittest.TestCase):
             self.invoke(dry_run=True, no_push=True)
         build.assert_not_called()
 
-    def test_station_json_is_parsed_once_and_card_uses_parsed_current(self):
+    def test_station_json_is_parsed_once_per_snapshot_and_card_uses_parsed_current(
+        self,
+    ):
         current_bytes = (self.staged / "current.json").read_bytes()
         with (
             patch.object(publisher.json, "loads", wraps=json.loads) as loads,
@@ -1110,7 +1112,7 @@ class PublisherTownCardTest(unittest.TestCase):
         ):
             self.invoke()
         self.assertEqual(
-            sum(call.args[0] == current_bytes for call in loads.call_args_list), 1
+            sum(call.args[0] == current_bytes for call in loads.call_args_list), 2
         )
         self.assertEqual(build.call_args.args[1], self.current)
 

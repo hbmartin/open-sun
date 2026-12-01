@@ -214,10 +214,16 @@ class PublicationTimingTests(unittest.TestCase):
         def lock(*args):
             nonlocal locked
             locked = True
-            # Publication must use the bytes already consumed before waiting.
+            # Forecast bytes stay pinned; station documents must refresh.
             t.source.write_text('{"changed":"after read"}')
-            for path in station:
-                path.write_text('{"changed":"after read"}')
+            station[t.staged / "current.json"] = publisher.serialise(
+                {
+                    "metadata": {"observed_at": after.isoformat()},
+                    "data": {"outTemp": 61},
+                }
+            )
+            for path, content in station.items():
+                path.write_bytes(content)
             yield
 
         with (
@@ -251,8 +257,10 @@ class PublicationTimingTests(unittest.TestCase):
         self.assertNotEqual(t.state.read_bytes(), old_state)
         for path, content in station.items():
             self.assertEqual(tree[path.name], content)
-        for path in [t.source, *station]:
-            self.assertEqual(reads.count(path.resolve()), 1)
+        self.assertEqual(reads.count(t.source.resolve()), 1)
+        for path in station:
+            self.assertEqual(reads.count(path.resolve()), 2)
+        self.assertEqual(card["observation"]["temp_f"], 61)
         prepared = {
             name: publisher.PreparedFile.document(json.loads(content))
             if name in {"forecast.json", "town-card.json"}
