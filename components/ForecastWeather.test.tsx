@@ -155,6 +155,53 @@ describe("ForecastWeather", () => {
     expect(render(forecast, ForecastMetric.WIND)).toContain("No value")
   })
 
+  it.each([
+    [5, 6, 7],
+    [7, 5, 6],
+  ])("warns on every tab for an empty interior hourly date: %j", (...dates) => {
+    const forecast = ok({
+      daily: dates.map((day) =>
+        makeDailyRow({ date_local: `2026-08-0${day}`, lead_days: day - 5 }),
+      ),
+      hourly: [5, 7].map((day) => makeHourlyRow({ valid_time: `2026-08-0${day}T15:00:00+00:00` })),
+    })
+    if (forecast.kind !== "ok") throw new Error("expected fixture forecast")
+    expect(forecast.forecast.displayedOutputHealth.daily).toEqual({
+      rows: 3,
+      expectedValues: 21,
+      availableValues: 19,
+      missingByVariable: { humidity: 1, wind: 1 },
+    })
+    // Raw health continues counting emitted fields rather than absent dates.
+    expect(forecast.forecast.info.health.outputs.status).toBe("complete")
+    for (const metric of Object.values(ForecastMetric)) {
+      const line = provenance(render(forecast, metric))
+      expect(line.textContent).toContain("Some displayed forecast values are unavailable")
+      expect(line.classList.contains("text-amber-600")).toBe(true)
+    }
+    expect(render(forecast, ForecastMetric.HUMIDITY)).toContain("No value")
+    expect(render(forecast, ForecastMetric.WIND)).toContain("No value")
+  })
+
+  it("exempts dates before and after the supplied hourly range", () => {
+    const forecast = ok({
+      daily: [5, 6, 7].map((day) =>
+        makeDailyRow({ date_local: `2026-08-0${day}`, lead_days: day - 5 }),
+      ),
+      hourly: [makeHourlyRow({ valid_time: "2026-08-06T15:00:00+00:00" })],
+    })
+    if (forecast.kind !== "ok") throw new Error("expected fixture forecast")
+    expect(forecast.forecast.displayedOutputHealth.daily).toEqual({
+      rows: 3,
+      expectedValues: 17,
+      availableValues: 17,
+      missingByVariable: {},
+    })
+    for (const metric of Object.values(ForecastMetric)) {
+      expect(provenance(render(forecast, metric)).textContent).not.toContain("unavailable")
+    }
+  })
+
   it("treats zero points and zero-width daily ranges as available", () => {
     const forecast = ok({
       hourly: [

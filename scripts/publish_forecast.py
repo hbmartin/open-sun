@@ -55,7 +55,7 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
-PUBLISHER_VERSION = "2.4.5"
+PUBLISHER_VERSION = "2.4.6"
 OBSERVATION_MAX_AGE_SECONDS = 1800
 SUPPORTED_TOWN_CARD_API_VERSION = 4
 CONTRACT_VERSION = 2
@@ -1538,6 +1538,13 @@ def run_with_receipt(
     try:
         source_bytes, document = _read_document(resolve_source(source))
         expected_location = configured_station_location()
+        # Refuse known bad input before a potentially long lock wait. Inspection
+        # modes can use this preparation; real publication prepares again below.
+        payload, forecast_file = prepare_publishable_forecast(
+            document,
+            now if now is not None else _utc_now(),
+            expected_location=expected_location,
+        )
         extra_blobs, current = (
             collect_extra_blobs(Path(include_dir)) if include_dir else ({}, None)
         )
@@ -1545,16 +1552,32 @@ def run_with_receipt(
         print(f"refusing to publish: {exc}", file=sys.stderr, flush=True)
         return PublicationResult(2, "refused")
 
+    body = None
+    station_names = frozenset(extra_blobs)
     try:
         with nullcontext() if dry_run or no_push else publication_lock(remote, branch):
-            # Pin the final output time after any lock wait. Explicit overrides
-            # affect preparation only, never issue/history/hold eligibility.
-            clock = _utc_now()
-            payload, forecast_file = prepare_publishable_forecast(
-                document,
-                now if now is not None else clock,
-                expected_location=expected_location,
-            )
+            if not dry_run and not no_push:
+                # Station files may have advanced while another publisher held
+                # the lock. Only this fresh snapshot is authoritative.
+                extra_blobs, current = (
+                    collect_extra_blobs(Path(include_dir))
+                    if include_dir
+                    else ({}, None)
+                )
+                missing = station_names.difference(extra_blobs)
+                if missing:
+                    raise RefusedError(
+                        "station files disappeared while waiting for the publication lock: "
+                        + ", ".join(sorted(missing))
+                    )
+                # Output and eligibility use the post-wait clock; an explicit
+                # override controls preparation only, never safety checks.
+                clock = _utc_now()
+                payload, forecast_file = prepare_publishable_forecast(
+                    document,
+                    now if now is not None else clock,
+                    expected_location=expected_location,
+                )
             body = forecast_file.content
             issued_at = payload["issued_at"]
             town = prepare_town_card(payload, current)
@@ -1567,9 +1590,6 @@ def run_with_receipt(
             if town is not None:
                 files["town-card.json"] = town
             fingerprint = publication_fingerprint(files, remote, branch)
-
-            if print_payload:
-                sys.stdout.write(body.decode("utf-8"))
 
             if dry_run:
                 _log(
@@ -1629,6 +1649,12 @@ def run_with_receipt(
     except GitError as exc:
         print(f"publish failed: {exc}", file=sys.stderr, flush=True)
         return PublicationResult(3, "failed")
+    finally:
+        # A slow pipe or pager must never hold the destination lock. Retain
+        # prepared output on later refusal/failure, including early returns.
+        if print_payload and body is not None:
+            sys.stdout.write(body.decode("utf-8"))
+            sys.stdout.flush()
     _log(
         f"published {issued_at} ({payload['status']}) as {commit[:12]} "
         f"to {branch}: {len(body)} bytes"
