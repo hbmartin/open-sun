@@ -169,6 +169,27 @@ class PublicationReceiptTests(unittest.TestCase):
             )
             commit = base64.b64decode(case["commit_base64"])
             tree = base64.b64decode(case["tree_base64"])
+            # Exercise the production commit message, not only fixture-internal hashes.
+            git_env = publisher._git_env
+
+            def fixed_git_env(git_dir):
+                return {
+                    **git_env(git_dir),
+                    "GIT_AUTHOR_DATE": receipt["published_at"],
+                    "GIT_COMMITTER_DATE": receipt["published_at"],
+                }
+
+            git_dir = self.t.root / f"fixture-{receipt['commit']}.git"
+            with patch.object(publisher, "_git_env", fixed_git_env):
+                actual_commit = publisher.build_commit(
+                    {"forecast.json": output}, git_dir, "data", receipt["issued_at"]
+                )
+                env = publisher._git_env(git_dir)
+                actual_bytes = subprocess.check_output(
+                    [publisher.GIT, "cat-file", "commit", actual_commit], env=env
+                )
+            self.assertEqual(actual_commit, receipt["commit"])
+            self.assertEqual(actual_bytes, commit)
             expected_time = int(
                 datetime.fromisoformat(receipt["published_at"]).timestamp()
             )

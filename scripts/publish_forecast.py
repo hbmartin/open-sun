@@ -55,7 +55,7 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
-PUBLISHER_VERSION = "2.4.4"
+PUBLISHER_VERSION = "2.4.5"
 OBSERVATION_MAX_AGE_SECONDS = 1800
 SUPPORTED_TOWN_CARD_API_VERSION = 4
 CONTRACT_VERSION = 2
@@ -170,19 +170,24 @@ def remember_good(
     content, document = _read_document(source)
     if document.get("status") != "ready":
         raise RefusedError("only a ready forecast may enter the hold cache")
-    clock = now if now is not None else _utc_now()
+    eligibility_clock = _utc_now()
+    clock = now if now is not None else eligibility_clock
     prepare_publishable_forecast(document, clock, expected_location=expected_location)
-    _check_selection_issue(document, remote, branch)
+    _check_selection_issue(
+        document, remote, branch, eligibility_clock=eligibility_clock
+    )
     _write_held_snapshot(content, held)
 
 
-def _check_selection_issue(document: dict[str, Any], remote: str, branch: str) -> None:
+def _check_selection_issue(
+    document: dict[str, Any], remote: str, branch: str, *, eligibility_clock: datetime
+) -> None:
     """Keep known rollbacks and future input out of the shared hold cache."""
     issued = datetime.fromisoformat(
         _normalise_timestamp(document.get("issued_at"), "issued_at")
     )
-    refuse_future_issue(issued, _utc_now())
-    state = read_publication_state(remote, branch)
+    refuse_future_issue(issued, eligibility_clock)
+    state = read_publication_state(remote, branch, eligibility_clock=eligibility_clock)
     refuse_rollback(issued, publication_floor(remote, branch, state))
 
 
@@ -210,7 +215,8 @@ def choose_source(
     hold, return the candidate for normal publication/refusal. Unexpected core
     programming errors retain their traceback.
     """
-    clock = now if now is not None else _utc_now()
+    eligibility_clock = _utc_now()
+    clock = now if now is not None else eligibility_clock
     try:
         expected_location = configured_station_location()
     except RefusedError as exc:
@@ -226,7 +232,9 @@ def choose_source(
             candidate, clock, expected_location
         )
         status = candidate_doc["status"]
-        _check_selection_issue(candidate_doc, remote, branch)
+        _check_selection_issue(
+            candidate_doc, remote, branch, eligibility_clock=eligibility_clock
+        )
     except RefusedError as exc:
         _log(
             f"rejected incoming document {candidate}: {exc}; checking the held snapshot"
@@ -247,13 +255,15 @@ def choose_source(
         issued = datetime.fromisoformat(
             _normalise_timestamp(held_doc.get("issued_at"), "held.issued_at")
         )
-        age = (_utc_now() - issued).total_seconds()
+        age = (eligibility_clock - issued).total_seconds()
         if age < -CLOCK_SKEW_TOLERANCE_SECONDS:
             raise RefusedError(f"held document is dated {-age / 60:.0f}m in the future")
         if age > max_age_seconds:
             raise RefusedError(f"held document too old ({age / 3600:.1f}h)")
         floor = publication_floor(
-            remote, branch, read_publication_state(remote, branch)
+            remote,
+            branch,
+            read_publication_state(remote, branch, eligibility_clock=eligibility_clock),
         )
         refuse_rollback(issued, floor)
         prepare_publishable_forecast(
@@ -1299,7 +1309,11 @@ class PublicationState:
 _future_history_warnings: dict[Path, str] = {}
 
 
-def read_publication_state(remote: str, branch: str) -> PublicationState | None:
+def read_publication_state(
+    remote: str, branch: str, *, eligibility_clock: datetime | None = None
+) -> PublicationState | None:
+    """Read history using the caller's pinned safety clock, or sample UTC once."""
+    clock = eligibility_clock if eligibility_clock is not None else _utc_now()
     path = publication_state_path(remote, branch)
     try:
         content = path.read_bytes()
@@ -1331,7 +1345,7 @@ def read_publication_state(remote: str, branch: str) -> PublicationState | None:
         try:
             refuse_future_issue(
                 datetime.fromisoformat(issued_at),
-                _utc_now(),
+                clock,
             )
         except RefusedError as exc:
             if path not in _future_history_warnings:
@@ -1573,7 +1587,7 @@ def run_with_receipt(
             if not no_push:
                 issued = datetime.fromisoformat(issued_at)
                 refuse_future_issue(issued, clock)
-                state = read_publication_state(remote, branch)
+                state = read_publication_state(remote, branch, eligibility_clock=clock)
                 floor = publication_floor(remote, branch, state)
                 if floor is None:
                     _log(

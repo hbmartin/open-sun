@@ -12,7 +12,7 @@ A personal weather-station dashboard built with Next.js. It shows current condit
 - The rendered page is cached by Next.js. A Vercel cron job (see `vercel.json`) hits `GET /api/revalidate?secret=...` hourly, which calls `revalidatePath("/", "layout")` to refresh the cached page.
 - The forecast is fetched from the same page render (`fetchForecastData`), validated against `lib/forecast-schemas.ts`, and mapped by `lib/forecast-mappers.ts`. It never throws: if the publisher is down, stale, or emitting an unrecognised shape, the Forecast tab explains why and the rest of the dashboard is unaffected.
 
-Forecast health is separate from model approval. Publisher 2.4.4 emits a `health`
+Forecast health is separate from model approval. Publisher 2.4.5 emits a `health`
 object to `forecast.json`: observation status (`fresh`, `stale`, `missing`, or
 `invalid`), age in seconds at forecast issue time, and hourly/daily output
 coverage. A station observation is fresh only when it is less than 30 minutes
@@ -57,8 +57,10 @@ the existing six-hour hold policy.
 Duration labels retain lower-order units, for example “1 hour 30 minutes” and
 “1 day 23 hours 59 minutes”. Age labels floor fractional seconds and retain
 “less than 1 second” for subsecond ages; threshold labels preserve fractional
-seconds through six digits, truncating excess precision rather than rounding
-across a cutoff. Negative and nonfinite duration inputs display as zero seconds.
+seconds through six digits, truncating the number's canonical decimal
+representation before splitting units with integer arithmetic. Scientific
+notation and large finite inputs follow the same rule, without rounding across
+a cutoff. Negative and nonfinite duration inputs display as zero seconds.
 Numeric health cutoffs are unchanged.
 
 Hourly/daily variable-name lists live in a module without runtime dependencies;
@@ -248,9 +250,9 @@ publication on the same configured observations.
 
 Useful flags: `publish_forecast.py --dry-run --print` inspects a transformed document without touching git, and `--no-push` always builds the commit locally, even for unchanged output, for `git cat-file -p <sha>^{tree}`. `publish_station.py --print` dumps all three station documents to stdout. `forecast.json` includes `publisher_version`, so a stale deployed publisher is visible from the raw URL alone; helper compatibility is reported separately in diagnostics.
 
-Publisher 2.4.4 skips only when the complete meaningful output is unchanged for the exact destination remote/branch pair. Its SHA-256 fingerprint includes the forecast, station bytes, static branch files, and card contents or absence; only the forecast and card's top-level `published_at` fields are ignored. The publisher prepares comparisons directly from the document objects, keeping station bytes intact and parsing each station document once. Window advancement, forecast expiry, changed readings, and card removal/restoration therefore publish even when `issued_at` stays the same. Unchanged runs with `--include-dir` can skip.
+Publisher 2.4.5 skips only when the complete meaningful output is unchanged for the exact destination remote/branch pair. Its SHA-256 fingerprint includes the forecast, station bytes, static branch files, and card contents or absence; only the forecast and card's top-level `published_at` fields are ignored. The publisher prepares comparisons directly from the document objects, keeping station bytes intact and parsing each station document once. Window advancement, forecast expiry, changed readings, and card removal/restoration therefore publish even when `issued_at` stays the same. Unchanged runs with `--include-dir` can skip.
 
-Publication state lives beside the legacy `last-published` stamp, under `last-published-states/<destination-id>.json`. The destination ID is SHA-256 of compact JSON containing the exact remote and branch strings. Each schema-version-2 record includes that destination, its fingerprint, and the normalized forecast `issued_at`, and is replaced atomically only after a successful push. Alternating destinations retains independent state. Version-1 records are ignored, causing one initial publication per destination after upgrading. Missing, corrupt, unsupported, mismatched, or implausibly future-dated records disable deduplication and local rollback protection. State schema 2 and destination IDs are unchanged in 2.4.4; no state migration is needed. The old singleton `last-published-state.json` remains ignored and can be removed after upgrading all installed publishers.
+Publication state lives beside the legacy `last-published` stamp, under `last-published-states/<destination-id>.json`. The destination ID is SHA-256 of compact JSON containing the exact remote and branch strings. Each schema-version-2 record includes that destination, its fingerprint, and the normalized forecast `issued_at`, and is replaced atomically only after a successful push. Alternating destinations retains independent state. Version-1 records are ignored, causing one initial publication per destination after upgrading. Missing, corrupt, unsupported, mismatched, or implausibly future-dated records disable deduplication and local rollback protection. State schema 2 and destination IDs are unchanged in 2.4.5; no state migration is needed. The old singleton `last-published-state.json` remains ignored and can be removed after upgrading all installed publishers.
 
 The legacy `last-published` timestamp is reserved for successful pushes to the exact default production pair, `git@github.com:hbmartin/open-sun.git` and `data`. Scratch branches, other remotes, and differently spelled aliases update only their destination-specific fingerprint records. The stamp is for monitors only: older releases wrote it for arbitrary destinations, so it is never trusted as publication history. It is replaced atomically using a unique sibling temporary file, preserving existing permission bits; newly created stamps use `0644`. Replacement operates on the stamp path itself: an existing symlink is replaced rather than followed. Forecast/card wire schemas and fingerprint calculation are unchanged.
 
@@ -258,7 +260,7 @@ Before a real push, the publisher refuses a forecast older than the latest trust
 
 A persistent sibling `.lock` file serializes cooperating publishers from history reading through rollback/dedup checks, push, and state/stamp updates. Acquisition times out after ten minutes (600 seconds) with exit 3; the lock inode is never replaced or deleted, and process exit releases the advisory lock. This is local protection: there is no remote verification, and lost/corrupt/unwritten history, older publishers, other machines, and differently spelled destination aliases can bypass it. Without a trustworthy floor, publication proceeds with an explicit diagnostic. A history-write failure after a successful push remains nonfatal but can weaken later rollback protection, even if the monitor stamp was written successfully. Upgrade all cooperating publishers before relying on this policy.
 
-Before a real push, `issued_at` may be at most five minutes ahead of current UTC; exactly five minutes is accepted. The check occurs inside the lock, before rollback/deduplication checks, using a separately mockable trusted UTC clock. The Python `now` keyword controls preparation time only and cannot override input/history future checks or held-snapshot age eligibility. Tests must freeze the safety clock explicitly; the CLI exposes no safety-clock override. Future input is refused with exit 2 even with `--force`. Future-dated history beyond the same boundary is ignored for both floor and fingerprint comparison, with the record path and timestamp logged once per unchanged record per process. A changed, missing, or recovered record resets that diagnostic. This automatically recovers poisoned history without deleting files: records are replaced only after a successful push. The policy trusts the local clock, so a backward clock jump beyond the tolerance can temporarily make genuine history unavailable.
+Before a real push, `issued_at` may be at most five minutes ahead of current UTC; exactly five minutes is accepted. The check occurs inside the lock, before rollback/deduplication checks, using a separately mockable trusted UTC clock. Each publication pins one safety-clock observation after lock acquisition and uses it for both candidate and history checks, so a backward step between those checks cannot discard the rollback floor. Each selection/cache-admission operation likewise shares one safety-clock observation across candidate checks, held age and history; independent operations still sample UTC afresh. The Python `now` keyword controls preparation time only and cannot override input/history future checks or held-snapshot age eligibility. Tests must freeze the safety clock explicitly; the CLI exposes no safety-clock override. Future input is refused with exit 2 even with `--force`. Future-dated history beyond the same boundary is ignored for both floor and fingerprint comparison, with the record path and timestamp logged once per unchanged record per process. A changed, missing, or recovered record resets that diagnostic. This automatically recovers poisoned history without deleting files: records are replaced only after a successful push. The policy trusts the local clock, so a backward clock jump beyond the tolerance can temporarily make genuine history unavailable.
 
 Source and station bytes are read once before locking. For real publication, the final forecast, card, file map and fingerprint are prepared after lock acquisition, so a wait cannot freeze the default publication timestamp, card window or expiry decision. An explicit Python `now` override intentionally freezes preparation time while safety checks still use UTC. `--print` and successful receipts contain the exact final forecast bytes. Dry runs take precedence over `--no-push`; both inspect output without advancing history.
 
@@ -355,7 +357,10 @@ Only an acknowledged successful explicit-commit push returns a receipt. Its
 bytes and their SHA-256, SHA-256 of the source bytes read once, issuance and
 publication timestamps, remote/branch, publisher version and public schema
 version. Public forecast schema remains 2, with hoisted top-level temperature
-truth semantics. A later force-push cannot change the returned identity.
+truth semantics. A later force-push cannot change the returned identity. Shared receipt fixtures
+are generated with production transformation and Git commit construction; tests
+compare their exact commit bytes and IDs with fixed Git identity timestamps,
+including the publisher version in the commit message.
 
 Unchanged output, dry runs, build-only runs and failed/refused publication return
 no receipt. Consumers may reuse independently verified original local evidence;
