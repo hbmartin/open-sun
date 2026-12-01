@@ -103,28 +103,38 @@ describe("ForecastWeather", () => {
   it.each([
     ["pop", ForecastMetric.POP],
     ["precip_sum_in", ForecastMetric.PRECIP],
-  ] as const)("accepts quantile-backed daily %s without a point value", (variable, selected) => {
-    const forecast = ok({
-      daily: [
-        makeDailyRow({
-          values: { ...makeDailyRow().values, [variable]: null },
-          quantiles: { [variable]: { "0.2": 0.1, "0.8": 0.3 } },
-        }),
-      ],
-    })
-    for (const metric of Object.values(ForecastMetric)) {
-      expect(provenance(render(forecast, metric)).textContent).not.toContain(
-        "Some displayed forecast values",
-      )
-    }
-    expect(render(forecast, selected)).not.toContain("No value")
-    if (forecast.kind !== "ok") throw new Error("expected fixture forecast")
-    expect(forecast.forecast.info.health.outputs.daily.missingByVariable).toEqual({ [variable]: 1 })
-    expect(forecast.forecast.displayedOutputHealth.daily.availableValues).toBe(5)
-    if (variable === "pop") expect(render(forecast, selected)).toContain("—")
-  })
+  ] as const)(
+    "keeps quantile-backed %s but warns about missing point inputs",
+    (variable, selected) => {
+      const forecast = ok({
+        daily: [
+          makeDailyRow({
+            values: { ...makeDailyRow().values, [variable]: null },
+            quantiles: { [variable]: { "0.2": 0.1, "0.8": 0.3 } },
+          }),
+        ],
+      })
+      for (const metric of Object.values(ForecastMetric)) {
+        expect(provenance(render(forecast, metric)).textContent).toContain(
+          "Some displayed forecast values",
+        )
+      }
+      expect(render(forecast, selected)).not.toContain("No value")
+      if (forecast.kind !== "ok") throw new Error("expected fixture forecast")
+      expect(forecast.forecast.info.health.outputs.daily.missingByVariable).toEqual({
+        [variable]: 1,
+      })
+      expect(forecast.forecast.displayedOutputHealth.daily).toEqual({
+        rows: 1,
+        expectedValues: 7,
+        availableValues: 6,
+        missingByVariable: { [variable === "pop" ? "pop_point" : "precip_point"]: 1 },
+      })
+      if (variable === "pop") expect(render(forecast, selected)).toContain("—")
+    },
+  )
 
-  it("warns on every tab when a later day lacks humidity and wind ranges", () => {
+  it("does not warn for humidity and wind beyond the hourly horizon", () => {
     const forecast = ok({
       daily: [makeDailyRow(), makeDailyRow({ date_local: "2026-08-06", lead_days: 1 })],
     })
@@ -132,12 +142,12 @@ describe("ForecastWeather", () => {
     expect(forecast.forecast.info.health.outputs.status).toBe("complete")
     expect(forecast.forecast.displayedOutputHealth.daily).toEqual({
       rows: 2,
-      expectedValues: 10,
-      availableValues: 8,
-      missingByVariable: { humidity: 1, wind: 1 },
+      expectedValues: 12,
+      availableValues: 12,
+      missingByVariable: {},
     })
     for (const metric of Object.values(ForecastMetric)) {
-      expect(provenance(render(forecast, metric)).textContent).toContain(
+      expect(provenance(render(forecast, metric)).textContent).not.toContain(
         "Some displayed forecast values are unavailable",
       )
     }
@@ -164,6 +174,56 @@ describe("ForecastWeather", () => {
       expect(provenance(markup).textContent).not.toContain("Some displayed forecast values")
       expect(markup).not.toContain("No value")
     }
+  })
+
+  it("keeps a complete 96-hour/10-day forecast neutral on every tab", () => {
+    const forecast = ok({
+      hourly: Array.from({ length: 96 }, (_, hour) =>
+        makeHourlyRow({ valid_time: new Date(Date.UTC(2026, 7, 5, 15 + hour)).toISOString() }),
+      ),
+      daily: Array.from({ length: 10 }, (_, day) =>
+        makeDailyRow({
+          date_local: new Date(Date.UTC(2026, 7, 5 + day)).toISOString().slice(0, 10),
+          lead_days: day,
+        }),
+      ),
+    })
+    if (forecast.kind !== "ok") throw new Error("expected fixture forecast")
+    expect(forecast.forecast.displayedOutputHealth.daily).toEqual({
+      rows: 10,
+      expectedValues: 60,
+      availableValues: 60,
+      missingByVariable: {},
+    })
+    for (const metric of Object.values(ForecastMetric)) {
+      const line = provenance(render(forecast, metric))
+      expect(line.classList.contains("text-amber-600")).toBe(false)
+      expect(line.textContent).not.toContain("unavailable")
+    }
+  })
+
+  it.each(["humidity_pct", "wind_speed_mph"])(
+    "warns globally for missing covered %s",
+    (variable) => {
+      const forecast = ok({
+        hourly: [makeHourlyRow({ values: { ...makeHourlyRow().values, [variable]: null } })],
+      })
+      for (const metric of Object.values(ForecastMetric)) {
+        const line = provenance(render(forecast, metric))
+        expect(line.classList.contains("text-amber-600")).toBe(true)
+        expect(line.textContent).toContain("Some displayed forecast values are unavailable")
+      }
+    },
+  )
+
+  it("renders duplicate daily dates once with unique hourly detail IDs", () => {
+    const forecast = ok({ daily: [makeDailyRow(), makeDailyRow()] })
+    const container = document.createElement("div")
+    container.innerHTML = render(forecast)
+    expect(container.querySelectorAll('[aria-controls="forecast-hourly-2026-08-05"]')).toHaveLength(
+      1,
+    )
+    expect(container.querySelectorAll('[id="forecast-hourly-2026-08-05"]')).toHaveLength(1)
   })
 
   it.each(["dew_point_f", "wind_gust_mph", "pressure_sea_inhg"])(

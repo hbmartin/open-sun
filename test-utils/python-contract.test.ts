@@ -21,6 +21,12 @@ afterEach(() => {
 })
 
 describe("Python contract subprocess", () => {
+  it.each([undefined, ""])("defaults PYTHON=%s to python3", (value) => {
+    vi.stubEnv("PYTHON", value)
+    spawn.mockReturnValue(success)
+    expect(pythonContractOutput("/isolated/home")).toBe("[]")
+    expect(spawn.mock.calls.map(([executable]) => executable)).toEqual(["python3", "python3"])
+  })
   it("uses an explicit executable and absolute paths with an isolated home", () => {
     vi.stubEnv("PYTHON", "/compatible Python/python3")
     spawn.mockReturnValue(success)

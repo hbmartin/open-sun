@@ -347,12 +347,39 @@ describe("mapForecastDocument", () => {
   })
 
   describe("displayed output health", () => {
-    it("counts five hourly points and five daily ranges and stays JSON serializable", () => {
+    it("uses the last daily row once while retaining first date order and raw counts", () => {
+      const forecast = mapDocument({
+        daily: [
+          makeDailyRow({
+            release_ids: {},
+            methods: { temp_max_f: "discarded" },
+            selection_reasons: { temp_max_f: "discarded reason" },
+            values: {},
+          }),
+          makeDailyRow({ date_local: "2026-08-06", lead_days: 1 }),
+          makeDailyRow({ values: { ...makeDailyRow().values, temp_max_f: 99 } }),
+        ],
+      })
+      expect(forecast.days.map((day) => day.date)).toEqual(["2026-08-05", "2026-08-06"])
+      expect(forecast.days[0].max_temp).toBe(99)
+      expect(forecast.ranges.max_temp).toBe(99)
+      expect(forecast.displayedOutputHealth.hourly.rows).toBe(1)
+      expect(forecast.displayedOutputHealth.daily.rows).toBe(2)
+      expect(forecast.displayedOutputHealth.status).toBe("complete")
+      expect(forecast.info.health.outputs.daily.rows).toBe(3)
+      expect(forecast.info.health.outputs.daily.availableValues).toBe(8)
+      expect(forecast.info.evidenceCoverage.daily).toBe(0.25)
+      expect(forecast.info.methodCounts.map((item) => item.name)).not.toContain("discarded")
+      expect(forecast.info.reasonCounts.map((item) => item.name)).not.toContain("discarded reason")
+      expect(forecast.info.methodCounts.find((item) => item.name === "inverse_mse")?.count).toBe(2)
+    })
+
+    it("counts hourly points, covered daily ranges and daily icon/badge points", () => {
       const forecast = mapDocument()
       expect(forecast.displayedOutputHealth).toEqual({
         status: "complete",
         hourly: { rows: 1, expectedValues: 5, availableValues: 5, missingByVariable: {} },
-        daily: { rows: 1, expectedValues: 5, availableValues: 5, missingByVariable: {} },
+        daily: { rows: 1, expectedValues: 7, availableValues: 7, missingByVariable: {} },
       })
       expect(() => JSON.stringify(forecast)).not.toThrow()
     })

@@ -125,8 +125,14 @@ export function describeAge(ageHours: number): string {
 
 /** An elapsed duration, without an "ago" suffix or rounding across a health cutoff. */
 export function describeDuration(seconds: number, { exact = false } = {}): string {
+  if (!Number.isFinite(seconds) || seconds < 0) seconds = 0
   if (!exact && seconds > 0 && seconds < 1) return "less than 1 second"
   let remaining = exact ? Number(seconds.toFixed(6)) : Math.floor(seconds)
+  if (exact && remaining > seconds) {
+    // Step back only when decimal rounding crossed the input. Multiplying and
+    // flooring directly would lose representable values such as 1.000001.
+    remaining = Number((remaining - 0.000001).toFixed(6))
+  }
   const parts: string[] = []
   for (const [divisor, unit] of [
     [86_400, "day"],

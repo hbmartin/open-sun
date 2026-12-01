@@ -31,6 +31,7 @@ from pathlib import Path
 import publish_forecast as publisher
 
 source, staged, mode, now = sys.argv[1:]
+publisher._utc_now = lambda: datetime.fromisoformat(now)
 
 def mocked_push(git_dir, remote, branch, commit=None):
     if mode == "fail":
@@ -70,6 +71,9 @@ class PublisherTownCardTest(unittest.TestCase):
         self.state = publisher.publication_state_path(
             publisher.DEFAULT_REMOTE, publisher.DEFAULT_BRANCH
         )
+        clock = patch.object(publisher, "_utc_now", return_value=NOW)
+        self.safety_clock = clock.start()
+        self.addCleanup(clock.stop)
         self.addCleanup(setattr, publisher, "_log_stream", publisher._log_stream)
         self.source = self.root / "forecast.json"
         self.document = {
@@ -162,12 +166,17 @@ class PublisherTownCardTest(unittest.TestCase):
         self.trees.append({name: git("show", f"{branch}:{name}") for name in names})
         self.assertEqual(git("rev-list", "--count", branch).strip(), b"1")
 
-    def invoke(self, *, station=True, **kwargs):
+    def invoke(self, *, station=True, safety_now=None, **kwargs):
         options = {"source": self.source, "now": NOW}
         if station:
             options["include_dir"] = self.staged
         options.update(kwargs)
         with (
+            patch.object(
+                publisher, "_utc_now", return_value=safety_now or options["now"]
+            )
+            if safety_now is not None or options["now"] is not None
+            else contextlib.nullcontext(),
             contextlib.redirect_stdout(io.StringIO()) as out,
             contextlib.redirect_stderr(io.StringIO()) as err,
         ):
@@ -189,7 +198,7 @@ class PublisherTownCardTest(unittest.TestCase):
         for name in ("current.json", "daily.json", "hourly.json"):
             self.assertEqual(self.trees[-1][name], (self.staged / name).read_bytes())
         self.assertEqual(
-            json.loads(self.trees[-1]["forecast.json"])["publisher_version"], "2.4.3"
+            json.loads(self.trees[-1]["forecast.json"])["publisher_version"], "2.4.4"
         )
 
     def test_fractional_source_hours_survive_actual_publication(self):
@@ -354,7 +363,7 @@ class PublisherTownCardTest(unittest.TestCase):
                 )
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(
-                    json.loads(result.stdout)["publisher_version"], "2.4.3"
+                    json.loads(result.stdout)["publisher_version"], "2.4.4"
                 )
                 self.assertIn(
                     "ZoneInfoNotFoundError" if helper else "ModuleNotFoundError",
