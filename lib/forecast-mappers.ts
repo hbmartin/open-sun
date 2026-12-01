@@ -251,10 +251,13 @@ export function calculateForecastRanges(days: ForecastDayData[]): ForecastRanges
 }
 
 export function mapForecastDocument(document: ForecastDocument, now: Date): ForecastData {
+  // Map replacement keeps each date's first position while the last row wins.
+  // Raw document health below still includes every published row.
+  const daily = [...new Map(document.daily.map((row) => [row.date_local, row])).values()]
   // Sun times drive the day/night icon split, so they must be resolved before
   // the hourly rows that consult them.
   const sunTimesByDate = new Map(
-    document.daily.map((row) => [row.date_local, getStationSunTimes(row.date_local)]),
+    daily.map((row) => [row.date_local, getStationSunTimes(row.date_local)]),
   )
 
   const hoursByDate = new Map<string, (ForecastHourData | undefined)[]>()
@@ -275,12 +278,12 @@ export function mapForecastDocument(document: ForecastDocument, now: Date): Fore
     rowsBySlot.set(`${date}:${hour.hour}`, row)
   }
 
-  const days = document.daily.map((row) => mapDailyRow(row, hoursByDate))
+  const days = daily.map((row) => mapDailyRow(row, hoursByDate))
   const displayedHours = days.flatMap((day) => day.hours).filter((hour) => hour !== undefined)
   const survivingHourly = [...rowsBySlot.values()]
   // Evidence and method aggregates cover surviving display rows. Document health
   // and published row counts deliberately cover the entire publication.
-  const allRows = [...survivingHourly, ...document.daily]
+  const allRows = [...survivingHourly, ...daily]
 
   return withForecastFreshness(
     {
@@ -302,7 +305,7 @@ export function mapForecastDocument(document: ForecastDocument, now: Date): Fore
         releaseIds: document.release_ids,
         evidenceCoverage: {
           hourly: coverageOf(survivingHourly),
-          daily: coverageOf(document.daily),
+          daily: coverageOf(daily),
         },
         methodCounts: countsOf(allRows.map((row) => row.methods)),
         reasonCounts: countsOf(allRows.map((row) => row.selection_reasons)),

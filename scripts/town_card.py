@@ -18,6 +18,7 @@ from zoneinfo import ZoneInfo
 
 TZ = ZoneInfo("America/Los_Angeles")
 TOWN_CARD_API_VERSION = 4
+TOWN_CARD_IMPLEMENTATION_VERSION = "2.4.4"
 PUBLIC_LOCATION = (34.251, -117.189)
 COVERAGES = (0.9, 0.6, 0.3)
 # ECMAScript WhiteSpace and LineTerminator characters; Python's strip/float

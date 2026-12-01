@@ -5,7 +5,7 @@ const repository = fileURLToPath(new URL("../", import.meta.url))
 const scripts = fileURLToPath(new URL("../scripts/", import.meta.url))
 
 export function pythonContractOutput(home: string): string {
-  const executable = process.env["PYTHON"] ?? "python3"
+  const executable = process.env["PYTHON"] || "python3"
   const options = {
     cwd: repository,
     encoding: "utf8" as const,

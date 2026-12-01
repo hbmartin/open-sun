@@ -97,12 +97,41 @@ export function forecastHealth(document: ForecastDocument): ForecastHealth {
   }
 }
 
-/** Only surviving display slots and the five selectable metrics affect Forecast warnings. */
+/** Assess surviving ranges plus the daily point inputs used by badges/icons. */
 export function displayedOutputHealth(
   hours: ForecastHourData[],
   days: ForecastDayData[],
 ): OutputHealth {
   const metrics = Object.values(ForecastMetric)
+  const daily: ProductHealth = {
+    rows: 0,
+    expectedValues: 0,
+    availableValues: 0,
+    missingByVariable: {},
+  }
+  for (const day of days) {
+    const hasHours = day.hours.some((hour) => hour !== undefined)
+    const expected = metrics.filter(
+      (metric) =>
+        hasHours || (metric !== ForecastMetric.HUMIDITY && metric !== ForecastMetric.WIND),
+    )
+    const values = Object.fromEntries(
+      expected.map((metric) => {
+        const low = day[`min_${metric}`]
+        const high = day[`max_${metric}`]
+        return [metric, Number.isFinite(low) && Number.isFinite(high) ? low : undefined]
+      }),
+    )
+    values["pop_point"] = day.pop
+    values["precip_point"] = day.precipSum
+    const health = productHealth([{ values }], [...expected, "pop_point", "precip_point"])
+    daily.rows += health.rows
+    daily.expectedValues += health.expectedValues
+    daily.availableValues += health.availableValues
+    for (const [variable, missing] of Object.entries(health.missingByVariable)) {
+      daily.missingByVariable[variable] = (daily.missingByVariable[variable] ?? 0) + missing
+    }
+  }
   return outputHealth(
     productHealth(
       hours.map((hour) => ({
@@ -110,18 +139,7 @@ export function displayedOutputHealth(
       })),
       metrics,
     ),
-    productHealth(
-      days.map((day) => ({
-        values: Object.fromEntries(
-          metrics.map((metric) => {
-            const low = day[`min_${metric}`]
-            const high = day[`max_${metric}`]
-            return [metric, Number.isFinite(low) && Number.isFinite(high) ? low : undefined]
-          }),
-        ),
-      })),
-      metrics,
-    ),
+    daily,
   )
 }
 

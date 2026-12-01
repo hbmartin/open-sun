@@ -11,6 +11,10 @@ import {
 } from "@/lib/utils"
 
 describe("describeDuration", () => {
+  it.each([-5, -Infinity, Infinity, Number.NaN])("normalizes invalid duration %s", (seconds) => {
+    expect(describeDuration(seconds)).toBe("0 seconds")
+    expect(describeDuration(seconds, { exact: true })).toBe("0 seconds")
+  })
   it.each([
     [0, "0 seconds"],
     [0.000001, "less than 1 second"],
@@ -35,6 +39,10 @@ describe("describeDuration", () => {
     [0.000001, "0.000001 seconds"],
     [1, "1 second"],
     [59.999999, "59.999999 seconds"],
+    [1.000001, "1.000001 seconds"],
+    [0.0000009, "0 seconds"],
+    [59.9999999, "59.999999 seconds"],
+    [1799.9999996, "29 minutes 59.999999 seconds"],
     [60.000001, "1 minute 0.000001 seconds"],
     [5400.125, "1 hour 30 minutes 0.125 seconds"],
     [86400.000001, "1 day 0.000001 seconds"],

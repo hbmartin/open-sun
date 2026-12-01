@@ -24,6 +24,7 @@ import publish_forecast as p
 source,role,timeout=sys.argv[1:]
 root=Path.home()
 p.PUBLICATION_LOCK_TIMEOUT_S=float(timeout)
+p._utc_now=lambda: datetime.fromisoformat('2026-10-22T14:00:00+00:00')
 flock=p.fcntl.flock
 def tracked_flock(*args):
     try: return flock(*args)
@@ -58,6 +59,14 @@ raise SystemExit(p.run(source=source,force=True,now=datetime.fromisoformat('2026
 
 
 class PublicationHistoryTests(unittest.TestCase):
+    @property
+    def clock(self):
+        return self.t.safety_clock.return_value
+
+    @clock.setter
+    def clock(self, value):
+        self.t.safety_clock.return_value = value
+
     def setUp(self):
         self.t = integration.PublisherTownCardTest()
         self.t.setUp()

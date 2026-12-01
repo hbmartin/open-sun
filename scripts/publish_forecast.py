@@ -55,7 +55,7 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
-PUBLISHER_VERSION = "2.4.3"
+PUBLISHER_VERSION = "2.4.4"
 OBSERVATION_MAX_AGE_SECONDS = 1800
 SUPPORTED_TOWN_CARD_API_VERSION = 4
 CONTRACT_VERSION = 2
@@ -104,6 +104,11 @@ _log_stream = sys.stdout
 
 def _log(message: str) -> None:
     print(message, file=_log_stream, flush=True)
+
+
+def _utc_now() -> datetime:
+    """Trusted eligibility clock, independent of preparation-time overrides."""
+    return datetime.now(UTC)
 
 
 HELD_GOOD = Path.home() / (
@@ -165,21 +170,19 @@ def remember_good(
     content, document = _read_document(source)
     if document.get("status") != "ready":
         raise RefusedError("only a ready forecast may enter the hold cache")
-    clock = now if now is not None else datetime.now(UTC)
+    clock = now if now is not None else _utc_now()
     prepare_publishable_forecast(document, clock, expected_location=expected_location)
-    _check_selection_issue(document, clock, remote, branch)
+    _check_selection_issue(document, remote, branch)
     _write_held_snapshot(content, held)
 
 
-def _check_selection_issue(
-    document: dict[str, Any], clock: datetime, remote: str, branch: str
-) -> None:
+def _check_selection_issue(document: dict[str, Any], remote: str, branch: str) -> None:
     """Keep known rollbacks and future input out of the shared hold cache."""
     issued = datetime.fromisoformat(
         _normalise_timestamp(document.get("issued_at"), "issued_at")
     )
-    refuse_future_issue(issued, clock)
-    state = read_publication_state(remote, branch, now=clock)
+    refuse_future_issue(issued, _utc_now())
+    state = read_publication_state(remote, branch)
     refuse_rollback(issued, publication_floor(remote, branch, state))
 
 
@@ -207,7 +210,7 @@ def choose_source(
     hold, return the candidate for normal publication/refusal. Unexpected core
     programming errors retain their traceback.
     """
-    clock = now if now is not None else datetime.now(UTC)
+    clock = now if now is not None else _utc_now()
     try:
         expected_location = configured_station_location()
     except RefusedError as exc:
@@ -217,18 +220,18 @@ def choose_source(
         # Preserve the selector's path-returning API. run() owns the exit-2
         # refusal, including when called through the installed hourly wrapper.
         return candidate
+    status = "invalid"
     try:
         content, candidate_doc = _validated_snapshot(
             candidate, clock, expected_location
         )
-        _check_selection_issue(candidate_doc, clock, remote, branch)
+        status = candidate_doc["status"]
+        _check_selection_issue(candidate_doc, remote, branch)
     except RefusedError as exc:
         _log(
             f"rejected incoming document {candidate}: {exc}; checking the held snapshot"
         )
-        status = "invalid"
     else:
-        status = candidate_doc["status"]
         if status == "ready":
             try:
                 _write_held_snapshot(content, held)
@@ -244,13 +247,13 @@ def choose_source(
         issued = datetime.fromisoformat(
             _normalise_timestamp(held_doc.get("issued_at"), "held.issued_at")
         )
-        age = (clock - issued).total_seconds()
+        age = (_utc_now() - issued).total_seconds()
         if age < -CLOCK_SKEW_TOLERANCE_SECONDS:
             raise RefusedError(f"held document is dated {-age / 60:.0f}m in the future")
         if age > max_age_seconds:
             raise RefusedError(f"held document too old ({age / 3600:.1f}h)")
         floor = publication_floor(
-            remote, branch, read_publication_state(remote, branch, now=clock)
+            remote, branch, read_publication_state(remote, branch)
         )
         refuse_rollback(issued, floor)
         prepare_publishable_forecast(
@@ -1217,6 +1220,13 @@ def prepare_town_card(payload: dict[str, Any], current: Any) -> PreparedFile | N
         return None
 
     api_version = getattr(helper, "TOWN_CARD_API_VERSION", None)
+    implementation = getattr(helper, "TOWN_CARD_IMPLEMENTATION_VERSION", None)
+    if not isinstance(implementation, str) or not implementation.strip():
+        implementation = "unversioned"
+    _log(
+        f"town-card helper: implementation {implementation}, API {api_version!r}, "
+        f"location {getattr(helper, '__file__', '<unknown>')}"
+    )
     if type(api_version) is not int or api_version != SUPPORTED_TOWN_CARD_API_VERSION:
         print(
             "warning: omitting town-card.json: incompatible helper API "
@@ -1284,14 +1294,22 @@ class PublicationState:
     issued_at: str
 
 
-def read_publication_state(
-    remote: str, branch: str, *, now: datetime | None = None
-) -> PublicationState | None:
+# Keep repeated selector/publication reads, but report each unchanged future
+# record once per process. A valid/missing/changed record resets its diagnostic.
+_future_history_warnings: dict[Path, str] = {}
+
+
+def read_publication_state(remote: str, branch: str) -> PublicationState | None:
     path = publication_state_path(remote, branch)
     try:
-        state = strict_json_loads(path.read_bytes(), path)
+        content = path.read_bytes()
+        state = strict_json_loads(content, path)
     except (OSError, RefusedError):
+        _future_history_warnings.pop(path, None)
         return None
+    digest = hashlib.sha256(content).hexdigest()
+    if _future_history_warnings.get(path) != digest:
+        _future_history_warnings.pop(path, None)
     if (
         not isinstance(state, dict)
         or type(state.get("schema_version")) is not int
@@ -1313,11 +1331,14 @@ def read_publication_state(
         try:
             refuse_future_issue(
                 datetime.fromisoformat(issued_at),
-                now if now is not None else datetime.now(UTC),
+                _utc_now(),
             )
         except RefusedError as exc:
-            _log(f"warning: ignoring future-dated publication state {path}: {exc}")
+            if path not in _future_history_warnings:
+                _log(f"warning: ignoring future-dated publication state {path}: {exc}")
+                _future_history_warnings[path] = digest
             return None
+        _future_history_warnings.pop(path, None)
         return PublicationState(fingerprint, issued_at)
     return None
 
@@ -1503,11 +1524,6 @@ def run_with_receipt(
     try:
         source_bytes, document = _read_document(resolve_source(source))
         expected_location = configured_station_location()
-        payload, forecast_file = prepare_publishable_forecast(
-            document,
-            now if now is not None else datetime.now(UTC),
-            expected_location=expected_location,
-        )
         extra_blobs, current = (
             collect_extra_blobs(Path(include_dir)) if include_dir else ({}, None)
         )
@@ -1515,38 +1531,49 @@ def run_with_receipt(
         print(f"refusing to publish: {exc}", file=sys.stderr, flush=True)
         return PublicationResult(2, "refused")
 
-    body = forecast_file.content
-    issued_at = payload["issued_at"]
-    town = prepare_town_card(payload, current)
-    files = {
-        "README.md": PreparedFile.raw(DATA_BRANCH_README.encode("utf-8")),
-        "forecast.json": forecast_file,
-        "vercel.json": PreparedFile.raw(DATA_BRANCH_VERCEL.encode("utf-8")),
-        **extra_blobs,
-    }
-    if town is not None:
-        files["town-card.json"] = town
-    fingerprint = publication_fingerprint(files, remote, branch)
-
-    if print_payload:
-        sys.stdout.write(body.decode("utf-8"))
-
-    if dry_run:
-        _log(
-            f"dry run: {issued_at} ({payload['status']}), "
-            f"{len(payload['hourly'])} hourly + {len(payload['daily'])} daily, "
-            f"{len(body)} bytes"
-            + (f", plus {len(extra_blobs)} station document(s)" if extra_blobs else "")
-        )
-        return PublicationResult(0, "dry-run")
-
     try:
-        with nullcontext() if no_push else publication_lock(remote, branch):
+        with nullcontext() if dry_run or no_push else publication_lock(remote, branch):
+            # Pin the final output time after any lock wait. Explicit overrides
+            # affect preparation only, never issue/history/hold eligibility.
+            clock = _utc_now()
+            payload, forecast_file = prepare_publishable_forecast(
+                document,
+                now if now is not None else clock,
+                expected_location=expected_location,
+            )
+            body = forecast_file.content
+            issued_at = payload["issued_at"]
+            town = prepare_town_card(payload, current)
+            files = {
+                "README.md": PreparedFile.raw(DATA_BRANCH_README.encode("utf-8")),
+                "forecast.json": forecast_file,
+                "vercel.json": PreparedFile.raw(DATA_BRANCH_VERCEL.encode("utf-8")),
+                **extra_blobs,
+            }
+            if town is not None:
+                files["town-card.json"] = town
+            fingerprint = publication_fingerprint(files, remote, branch)
+
+            if print_payload:
+                sys.stdout.write(body.decode("utf-8"))
+
+            if dry_run:
+                _log(
+                    f"dry run: {issued_at} ({payload['status']}), "
+                    f"{len(payload['hourly'])} hourly + {len(payload['daily'])} daily, "
+                    f"{len(body)} bytes"
+                    + (
+                        f", plus {len(extra_blobs)} station document(s)"
+                        if extra_blobs
+                        else ""
+                    )
+                )
+                return PublicationResult(0, "dry-run")
+
             if not no_push:
-                clock = now if now is not None else datetime.now(UTC)
                 issued = datetime.fromisoformat(issued_at)
                 refuse_future_issue(issued, clock)
-                state = read_publication_state(remote, branch, now=clock)
+                state = read_publication_state(remote, branch)
                 floor = publication_floor(remote, branch, state)
                 if floor is None:
                     _log(

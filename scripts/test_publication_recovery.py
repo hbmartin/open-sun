@@ -68,7 +68,7 @@ class PublicationRecoveryTests(unittest.TestCase):
                 t.save_source()
                 self.assertEqual(t.invoke()[0], 0)
                 state = publisher.read_publication_state(
-                    publisher.DEFAULT_REMOTE, publisher.DEFAULT_BRANCH, now=NOW
+                    publisher.DEFAULT_REMOTE, publisher.DEFAULT_BRANCH
                 )
                 self.assertIsNotNone(state)
                 self.assertEqual(datetime.fromisoformat(state.issued_at), boundary)
@@ -127,11 +127,6 @@ class PublicationRecoveryTests(unittest.TestCase):
         after_wait = NOW + timedelta(minutes=2)
         locked = False
 
-        class Clock(datetime):
-            @classmethod
-            def now(cls, tz=None):
-                return after_wait if locked else NOW
-
         @contextmanager
         def lock(*args):
             nonlocal locked
@@ -139,7 +134,9 @@ class PublicationRecoveryTests(unittest.TestCase):
             yield
 
         with (
-            patch.object(publisher, "datetime", Clock),
+            patch.object(
+                publisher, "_utc_now", side_effect=lambda: after_wait if locked else NOW
+            ),
             patch.object(publisher, "publication_lock", lock),
         ):
             self.assertEqual(t.invoke(now=None)[0], 0)
@@ -156,6 +153,7 @@ class PublicationRecoveryTests(unittest.TestCase):
         newer = held.read_bytes()
         t.source.write_bytes(old)
         clock = NOW + timedelta(hours=1)
+        t.safety_clock.return_value = clock
         (t.staged / "current.json").write_text(
             json.dumps(
                 {
@@ -340,8 +338,12 @@ class PublicationRecoveryTests(unittest.TestCase):
 
     def test_lock_can_wait_beyond_the_old_thirty_second_budget(self):
         with (
-            patch.object(publisher.fcntl, "flock", side_effect=[BlockingIOError, None]),
-            patch.object(publisher.time, "monotonic", side_effect=[0, 31]),
+            patch.object(
+                publisher.fcntl, "flock", side_effect=[BlockingIOError, None]
+            ) as flock,
+            patch.object(
+                publisher.time, "monotonic", new=lambda: 31 if flock.call_count else 0
+            ),
             patch.object(publisher.time, "sleep") as sleep,
             publisher.publication_lock(
                 publisher.DEFAULT_REMOTE, publisher.DEFAULT_BRANCH
