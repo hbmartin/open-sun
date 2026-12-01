@@ -198,7 +198,8 @@ class PublisherTownCardTest(unittest.TestCase):
         for name in ("current.json", "daily.json", "hourly.json"):
             self.assertEqual(self.trees[-1][name], (self.staged / name).read_bytes())
         self.assertEqual(
-            json.loads(self.trees[-1]["forecast.json"])["publisher_version"], "2.4.4"
+            json.loads(self.trees[-1]["forecast.json"])["publisher_version"],
+            publisher.PUBLISHER_VERSION,
         )
 
     def test_fractional_source_hours_survive_actual_publication(self):
@@ -363,7 +364,8 @@ class PublisherTownCardTest(unittest.TestCase):
                 )
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(
-                    json.loads(result.stdout)["publisher_version"], "2.4.4"
+                    json.loads(result.stdout)["publisher_version"],
+                    publisher.PUBLISHER_VERSION,
                 )
                 self.assertIn(
                     "ZoneInfoNotFoundError" if helper else "ModuleNotFoundError",

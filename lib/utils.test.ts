@@ -46,8 +46,44 @@ describe("describeDuration", () => {
     [60.000001, "1 minute 0.000001 seconds"],
     [5400.125, "1 hour 30 minutes 0.125 seconds"],
     [86400.000001, "1 day 0.000001 seconds"],
+    [4294967296 + 32 * 2 ** -20, "49710 days 6 hours 28 minutes 16.00003 seconds"],
+    [1e-7, "0 seconds"],
+    [6.000001e-5, "0.00006 seconds"],
+    [1e21, "11574074074074074 days 1 hour 46 minutes 40 seconds"],
   ])("describes the exact %s-second cutoff as %s", (seconds, expected) => {
     expect(describeDuration(seconds, { exact: true })).toBe(expected)
+  })
+
+  it.each([
+    Number.MIN_VALUE,
+    0.000001,
+    1.000001,
+    59.9999999,
+    1799.9999996,
+    4294967296 + 32 * 2 ** -20,
+    2 ** 40 + 0.125,
+    Number.MAX_SAFE_INTEGER,
+    1e21,
+    Number.MAX_VALUE,
+  ])("does not format a duration above its input: %s", (seconds) => {
+    const output = describeDuration(seconds, { exact: true })
+    const factors: Record<string, bigint> = {
+      day: 86400n,
+      hour: 3600n,
+      minute: 60n,
+      second: 1n,
+    }
+    let microseconds = 0n
+    for (const match of output.matchAll(/(\d+(?:\.\d+)?) (day|hour|minute|second)s?/gu)) {
+      const [whole, fraction = ""] = match[1].split(".")
+      microseconds +=
+        (BigInt(whole) * 1_000_000n + BigInt(fraction.padEnd(6, "0"))) * factors[match[2]]
+    }
+    const reconstructed = Number(
+      `${microseconds / 1_000_000n}.${(microseconds % 1_000_000n).toString().padStart(6, "0")}`,
+    )
+    expect(reconstructed).toBeLessThanOrEqual(seconds)
+    expect(reconstructed).toBeGreaterThanOrEqual(0)
   })
 })
 

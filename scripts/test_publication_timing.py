@@ -56,8 +56,111 @@ class PublicationTimingTests(unittest.TestCase):
         # With only an old hold, return the input for strict run() refusal.
         held.write_bytes(old)
         with patch.object(publisher, "_log_stream", io.StringIO()):
-            self.assertEqual(publisher.choose_source(t.source, held, now=NOW), t.source)
+            selected = publisher.choose_source(t.source, held, now=NOW)
+        self.assertEqual(selected, t.source)
+        with patch.object(publisher, "build_commit") as build:
+            code, _, error = t.invoke(source=selected, safety_now=newer)
+        self.assertEqual(code, 2)
+        self.assertIn("older than", error)
+        build.assert_not_called()
+        self.assertEqual((t.state.read_bytes(), t.stamp.read_bytes()), history)
         self.assertEqual(t.push.call_count, 1)
+
+    def test_backward_clock_step_cannot_drop_floor_during_publication(self):
+        t = self.t
+        clock = NOW.replace(hour=13, minute=0, second=0)
+        newer = clock + timedelta(minutes=5)
+        t.document["issued_at"] = newer.isoformat()
+        t.save_source()
+        self.assertEqual(t.invoke(now=newer)[0], 0)
+        history = t.state.read_bytes(), t.stamp.read_bytes()
+        t.document["issued_at"] = (newer - timedelta(seconds=1)).isoformat()
+        t.save_source()
+        for force in (False, True):
+            with (
+                self.subTest(force=force),
+                patch.object(
+                    publisher,
+                    "_utc_now",
+                    side_effect=[clock, clock - timedelta(seconds=1)],
+                ) as safety,
+                patch.object(
+                    publisher, "build_commit", wraps=publisher.build_commit
+                ) as build,
+                contextlib.redirect_stdout(io.StringIO()) as logs,
+                contextlib.redirect_stderr(io.StringIO()) as errors,
+            ):
+                result = publisher.run_with_receipt(
+                    source=t.source, include_dir=t.staged, now=NOW, force=force
+                )
+                self.assertEqual((result.exit_code, result.outcome), (2, "refused"))
+                self.assertIn("older than", errors.getvalue())
+                self.assertNotIn("ignoring future-dated", logs.getvalue())
+                safety.assert_called_once_with()
+                build.assert_not_called()
+                self.assertEqual((t.state.read_bytes(), t.stamp.read_bytes()), history)
+                self.assertEqual(t.push.call_count, 1)
+
+    def test_selection_and_cache_admission_share_one_eligibility_clock(self):
+        t = self.t
+        clock = NOW.replace(hour=13, minute=0, second=0)
+        newer = clock + timedelta(minutes=5)
+        t.document["issued_at"] = newer.isoformat()
+        t.save_source()
+        self.assertEqual(t.invoke(now=newer)[0], 0)
+        good = t.source.read_bytes()
+        history = t.state.read_bytes(), t.stamp.read_bytes()
+        t.document["issued_at"] = (newer - timedelta(seconds=1)).isoformat()
+        t.save_source()
+        old = t.source.read_bytes()
+        held = t.root / "held.json"
+        for operation in ("ready", "held", "remember"):
+            with (
+                self.subTest(operation=operation),
+                patch.object(
+                    publisher,
+                    "_utc_now",
+                    side_effect=[clock, clock - timedelta(seconds=1)],
+                ) as safety,
+                patch.object(publisher, "_log_stream", io.StringIO()) as logs,
+            ):
+                held.write_bytes(old if operation == "held" else good)
+                t.source.write_bytes(b'{"broken"' if operation == "held" else old)
+                previous = held.read_bytes()
+                if operation == "remember":
+                    with self.assertRaisesRegex(publisher.RefusedError, "older than"):
+                        publisher.remember_good(t.source, held, now=NOW)
+                else:
+                    selected = publisher.choose_source(t.source, held, now=NOW)
+                    self.assertEqual(
+                        selected, t.source if operation == "held" else held
+                    )
+                    self.assertIn("older than", logs.getvalue())
+                    self.assertNotIn("ignoring future-dated", logs.getvalue())
+                safety.assert_called_once_with()
+                self.assertEqual(held.read_bytes(), previous)
+                self.assertEqual((t.state.read_bytes(), t.stamp.read_bytes()), history)
+
+    def test_history_reader_samples_utc_only_without_pinned_clock(self):
+        t = self.t
+        self.assertEqual(t.invoke()[0], 0)
+        with patch.object(publisher, "_utc_now", return_value=NOW) as safety:
+            self.assertIsNotNone(
+                publisher.read_publication_state(
+                    publisher.DEFAULT_REMOTE, publisher.DEFAULT_BRANCH
+                )
+            )
+            safety.assert_called_once_with()
+        with patch.object(
+            publisher, "_utc_now", side_effect=AssertionError("extra clock read")
+        ):
+            self.assertIsNotNone(
+                publisher.read_publication_state(
+                    publisher.DEFAULT_REMOTE,
+                    publisher.DEFAULT_BRANCH,
+                    eligibility_clock=NOW,
+                )
+            )
 
     def test_future_output_override_cannot_admit_future_input_and_old_override_cannot_revive_hold(
         self,

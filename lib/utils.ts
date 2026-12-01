@@ -123,16 +123,40 @@ export function describeAge(ageHours: number): string {
   return `${Math.round(ageHours / 24)}d ago`
 }
 
+/** Truncate the number's decimal representation to microseconds, then split exactly. */
+function describeExactDuration(seconds: number): string {
+  const [coefficient, exponent = "0"] = seconds.toString().split("e")
+  const [whole, fraction = ""] = coefficient.split(".")
+  const digits = BigInt(whole + fraction)
+  const power = Number(exponent) - fraction.length + 6
+  let remaining = power >= 0 ? digits * 10n ** BigInt(power) : digits / 10n ** BigInt(-power)
+  const parts: string[] = []
+  for (const [divisor, unit] of [
+    [86_400_000_000n, "day"],
+    [3_600_000_000n, "hour"],
+    [60_000_000n, "minute"],
+  ] as const) {
+    const count = remaining / divisor
+    if (count > 0n) parts.push(`${count} ${unit}${count === 1n ? "" : "s"}`)
+    remaining %= divisor
+  }
+  if (remaining > 0n) {
+    const fractionalSeconds = (remaining % 1_000_000n)
+      .toString()
+      .padStart(6, "0")
+      .replace(/0+$/u, "")
+    const value = `${remaining / 1_000_000n}${fractionalSeconds ? `.${fractionalSeconds}` : ""}`
+    parts.push(`${value} second${remaining === 1_000_000n ? "" : "s"}`)
+  }
+  return parts.length > 0 ? parts.join(" ") : "0 seconds"
+}
+
 /** An elapsed duration, without an "ago" suffix or rounding across a health cutoff. */
 export function describeDuration(seconds: number, { exact = false } = {}): string {
   if (!Number.isFinite(seconds) || seconds < 0) seconds = 0
-  if (!exact && seconds > 0 && seconds < 1) return "less than 1 second"
-  let remaining = exact ? Number(seconds.toFixed(6)) : Math.floor(seconds)
-  if (exact && remaining > seconds) {
-    // Step back only when decimal rounding crossed the input. Multiplying and
-    // flooring directly would lose representable values such as 1.000001.
-    remaining = Number((remaining - 0.000001).toFixed(6))
-  }
+  if (exact) return describeExactDuration(seconds)
+  if (seconds > 0 && seconds < 1) return "less than 1 second"
+  let remaining = Math.floor(seconds)
   const parts: string[] = []
   for (const [divisor, unit] of [
     [86_400, "day"],
@@ -143,8 +167,7 @@ export function describeDuration(seconds: number, { exact = false } = {}): strin
     if (count > 0) parts.push(`${count} ${unit}${count === 1 ? "" : "s"}`)
     remaining -= count * divisor
   }
-  const remainder = exact ? Number(remaining.toFixed(6)) : remaining
-  if (remainder > 0) parts.push(`${remainder} second${remainder === 1 ? "" : "s"}`)
+  if (remaining > 0) parts.push(`${remaining} second${remaining === 1 ? "" : "s"}`)
   return parts.length > 0 ? parts.join(" ") : "0 seconds"
 }
 
