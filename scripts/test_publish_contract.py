@@ -123,6 +123,8 @@ class FileBoundaryTests(unittest.TestCase):
                     selected = publisher.choose_source(t.source, held, now=NOW)
                 self.assertEqual(selected, held)
                 self.assertIn("rejected incoming", diagnostics.getvalue())
+                self.assertIn(str(t.source), diagnostics.getvalue())
+                self.assertIn(case["field"], diagnostics.getvalue())
                 self.assertIn("holding last ready document", routine.getvalue())
                 self.assertEqual(t.push.call_count, pushes)
                 self.assertEqual((t.stamp.read_bytes(), t.state.read_bytes()), previous)

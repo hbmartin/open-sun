@@ -152,9 +152,13 @@ class PublicationTimingTests(unittest.TestCase):
                     self.assertEqual(
                         selected, t.source if operation == "held" else held
                     )
-                    self.assertIn(
-                        "older than", logs.getvalue() + diagnostics.getvalue()
-                    )
+                    if operation == "ready":
+                        self.assertIn("older than", diagnostics.getvalue())
+                        self.assertNotIn("older than", logs.getvalue())
+                    else:
+                        self.assertIn("older than", logs.getvalue())
+                        self.assertNotIn("older than", diagnostics.getvalue())
+                    self.assertEqual(output.getvalue(), "")
                     self.assertNotIn("ignoring future-dated", diagnostics.getvalue())
                     self.assertNotIn("ignoring future-dated", logs.getvalue())
                     self.assertNotIn("ignoring future-dated", output.getvalue())
