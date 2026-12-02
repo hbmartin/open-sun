@@ -112,9 +112,10 @@ class PublisherLogRoutingTests(unittest.TestCase):
                         publisher.remember_good(t.source, held, now=NOW)
                     self.assertIn("publishing the candidate", current.getvalue())
                     self.assertIn(
-                        "ignoring future-dated publication state", current.getvalue()
+                        "ignoring future-dated publication state",
+                        current_error.getvalue(),
                     )
-                    self.assertEqual(current_error.getvalue(), "")
+                    self.assertNotIn("ignoring future-dated", current.getvalue())
                     self.assertEqual(held.read_bytes(), original)
 
     def test_nested_publication_restores_outer_log_channel(self):

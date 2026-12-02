@@ -603,7 +603,7 @@ class PublisherTownCardTest(unittest.TestCase):
                 previous = self.stamp.read_bytes(), self.state.read_bytes()
                 pushes = self.push.call_count
                 self.source.write_bytes(content)
-                with patch.object(publisher, "_log_stream", io.StringIO()) as logs:
+                with contextlib.redirect_stderr(io.StringIO()) as logs:
                     selected = publisher.choose_source(self.source, held, now=NOW)
                 self.assertEqual(selected, held)
                 self.assertEqual(held.read_bytes(), valid)
@@ -810,9 +810,7 @@ class PublisherTownCardTest(unittest.TestCase):
                         pushes = self.push.call_count
                         with (
                             patch.object(Path, "read_bytes", read),
-                            patch.object(
-                                publisher, "_log_stream", io.StringIO()
-                            ) as logs,
+                            contextlib.redirect_stderr(io.StringIO()) as logs,
                         ):
                             selected = publisher.choose_source(
                                 self.source, held, now=clock
@@ -1294,7 +1292,7 @@ class PublisherTownCardTest(unittest.TestCase):
         previous = self.state.read_bytes()
         with (
             patch.object(Path, "replace", side_effect=OSError("atomic replace failed")),
-            patch.object(publisher, "_log_stream", io.StringIO()) as out,
+            contextlib.redirect_stderr(io.StringIO()) as out,
         ):
             publisher.write_publication_state(
                 "f" * 64,

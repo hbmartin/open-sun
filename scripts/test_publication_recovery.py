@@ -1,5 +1,6 @@
 """Future-state recovery, cache admission, and atomic monitor stamp regressions."""
 
+import contextlib
 import io
 import json
 import stat
@@ -89,12 +90,12 @@ class PublicationRecoveryTests(unittest.TestCase):
                 t.stamp.write_text(issued + "\n")
                 previous = t.state.read_bytes(), t.stamp.read_bytes()
                 t.push.side_effect = publisher.GitError("injected push failure")
-                code, log, _ = t.invoke()
+                code, log, error = t.invoke()
                 self.assertEqual(code, 3)
-                self.assertIn("ignoring future-dated publication state", log)
-                self.assertIn(str(t.state), log)
-                self.assertIn(issued, log)
-                self.assertIn("rollback protection unavailable", log)
+                self.assertIn("ignoring future-dated publication state", error)
+                self.assertIn(str(t.state), error)
+                self.assertIn(issued, error)
+                self.assertIn("rollback protection unavailable", error)
                 self.assertEqual((t.state.read_bytes(), t.stamp.read_bytes()), previous)
                 t.push.side_effect = t.capture_tree
                 pushes = t.push.call_count
@@ -197,7 +198,7 @@ class PublicationRecoveryTests(unittest.TestCase):
         for status in ("ready", "degraded"):
             with (
                 self.subTest(status=status),
-                patch.object(publisher, "_log_stream", io.StringIO()) as logs,
+                contextlib.redirect_stderr(io.StringIO()) as logs,
             ):
                 t.document.update(status=status, issued_at="2099-01-01T00:00:00+00:00")
                 t.save_source()
@@ -244,9 +245,9 @@ class PublicationRecoveryTests(unittest.TestCase):
                 t.state.unlink(missing_ok=True)
                 t.stamp.parent.mkdir(parents=True, exist_ok=True)
                 t.stamp.write_bytes(contents)
-                code, log, _ = t.invoke()
+                code, _, error = t.invoke()
                 self.assertEqual(code, 0)
-                self.assertIn("rollback protection unavailable", log)
+                self.assertIn("rollback protection unavailable", error)
         # A genuine record still protects against rollback, independently of a stamp.
         t.document["issued_at"] = NOW.isoformat()
         t.save_source()
@@ -328,7 +329,7 @@ class PublicationRecoveryTests(unittest.TestCase):
                 )
                 with (
                     target,
-                    patch.object(publisher, "_log_stream", io.StringIO()) as logs,
+                    contextlib.redirect_stderr(io.StringIO()) as logs,
                 ):
                     publisher.write_stamp("new issue")
                 self.assertIn("could not write stamp", logs.getvalue())
@@ -361,9 +362,9 @@ class PublicationRecoveryTests(unittest.TestCase):
             return replace(partial, target)
 
         with patch.object(Path, "replace", fail_stamp):
-            code, log, _ = t.invoke()
+            code, _, error = t.invoke()
         self.assertEqual(code, 0)
-        self.assertIn("could not write stamp", log)
+        self.assertIn("could not write stamp", error)
         self.assertFalse(t.stamp.exists())
         self.assertEqual(
             json.loads(t.state.read_bytes())["issued_at"], t.document["issued_at"]

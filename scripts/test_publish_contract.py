@@ -1,6 +1,7 @@
 """Shared consumer-contract cases and isolated publication boundary regressions."""
 
 import copy
+import contextlib
 import io
 import json
 import os
@@ -115,7 +116,7 @@ class FileBoundaryTests(unittest.TestCase):
                 with self.assertRaises(publisher.RefusedError):
                     publisher.remember_good(t.source, held, now=NOW)
                 self.assertEqual(held.read_bytes(), retained)
-                with patch.object(publisher, "_log_stream", io.StringIO()) as logs:
+                with contextlib.redirect_stderr(io.StringIO()) as logs:
                     selected = publisher.choose_source(t.source, held, now=NOW)
                 self.assertEqual(selected, held)
                 self.assertIn("rejected incoming", logs.getvalue())

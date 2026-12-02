@@ -201,9 +201,9 @@ class PublicationHistoryTests(unittest.TestCase):
                     t.state.unlink(missing_ok=True)
                 else:
                     t.state.write_text(value)
-                code, log, _ = self.invoke()
+                code, log, error = self.invoke()
                 self.assertEqual(code, 0)
-                self.assertIn("rollback protection unavailable", log)
+                self.assertIn("rollback protection unavailable", error)
                 state = json.loads(t.state.read_bytes())
                 self.assertEqual(state["schema_version"], 2)
                 self.assertEqual(state["issued_at"], t.document["issued_at"])
@@ -226,9 +226,9 @@ class PublicationHistoryTests(unittest.TestCase):
             return replace(path, target)
 
         with patch.object(Path, "replace", fail_state):
-            code, log, _ = self.invoke()
+            code, _, error = self.invoke()
         self.assertEqual(code, 0)
-        self.assertIn("could not write publication state", log)
+        self.assertIn("could not write publication state", error)
         self.assertEqual(t.state.read_bytes(), previous)
         t.source.write_bytes(old)
         for force in (False, True):

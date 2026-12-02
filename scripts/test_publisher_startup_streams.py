@@ -12,9 +12,10 @@ import publish_station as station
 import test_publish_town_card as integration
 
 PROCESS = """\
-import json,sys
+import json,os,sys
 from datetime import datetime
 from pathlib import Path
+from unittest.mock import patch
 kind,route,mode,source,staged=sys.argv[1:]
 root=Path.home()
 (root/'startup.json').write_text(json.dumps({'stdout_none':sys.stdout is None,'stderr_none':sys.stderr is None}))
@@ -42,9 +43,20 @@ else:
         return documents
     p.build_documents=build
     args=['--out-dir',str(root/'station-output')]
-    if mode=='print':args+=['--print']
+    if mode.startswith('print'):
+        args+=['--print']
+        if mode=='print-large':documents['current.json']['padding']='x'*200000
 entry=p.main if route=='imported' else p._standalone_main
-code=entry(args)
+if route=='imported' and mode=='print':
+    out,error=sys.stdout,sys.stderr
+    with patch.object(out,'close',wraps=out.close) as close,patch.object(error,'close',wraps=error.close) as close_error,patch.object(os,'dup2') as dup2:
+        code=entry(args)
+        ownership={'same_stdout':sys.stdout is out,'same_stderr':sys.stderr is error,'closed':out.closed,'close_calls':close.call_count,'stderr_close_calls':close_error.call_count,'dup2_calls':dup2.call_count}
+    (root/'ownership.json').write_text(json.dumps(ownership))
+    # The embedding caller owns shutdown cleanup; its publisher may not do it.
+    with open(os.devnull,'w') as sink:os.dup2(sink.fileno(),out.fileno())
+else:
+    code=entry(args)
 (root/'returned').write_text(str(code))
 raise SystemExit(code)
 """
@@ -101,10 +113,10 @@ class StartupStreamTests(unittest.TestCase):
                 "LOCATION_LONGITUDE": "-117.19",
             },
             stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            stderr=subprocess.STDOUT if channel == "merged-pipe" else subprocess.PIPE,
         )
         try:
-            if channel == "pipe":
+            if channel in {"pipe", "merged-pipe"}:
                 child.stdout.close()
                 child.stdout = None
             output, error = child.communicate(timeout=30)
@@ -173,17 +185,44 @@ class StartupStreamTests(unittest.TestCase):
                     self.assertEqual(list(destination.glob("*.partial")), [])
 
     def test_imported_main_leaves_process_shutdown_to_its_caller(self):
-        for route, expected in [("imported", 120), ("standalone", 0)]:
+        for route in ("imported", "standalone"):
             with self.subTest(route=route):
                 home, code, output, error = self.run_process(
                     "forecast", "pipe", "print", route
                 )
                 self.assertEqual((home / "returned").read_text(), "0")
-                self.assertEqual(code, expected, error)
+                self.assertEqual(code, 0, error)
                 self.assertTrue(
                     json.loads((home / "result.json").read_text())["output_failed"]
                 )
-                self.assertEqual(b"Exception ignored" in error, route == "imported")
+                self.assertNotIn(b"Exception ignored", error)
+                if route == "imported":
+                    self.assertEqual(
+                        json.loads((home / "ownership.json").read_text()),
+                        {
+                            "same_stdout": True,
+                            "same_stderr": True,
+                            "closed": False,
+                            "close_calls": 0,
+                            "stderr_close_calls": 0,
+                            "dup2_calls": 0,
+                        },
+                    )
+
+    def test_station_closed_payload_pipe_exits_one_without_shutdown_errors(self):
+        for mode in ("print", "print-large"):
+            for channel in ("pipe", "merged-pipe"):
+                with self.subTest(mode=mode, channel=channel):
+                    home, code, output, error = self.run_process(
+                        "station", channel, mode
+                    )
+                    self.assertEqual(code, 1, error)
+                    self.assertEqual((home / "returned").read_text(), "1")
+                    if channel == "pipe":
+                        self.assertIn(b"could not write --print output", error)
+                    self.assertNotIn(b"Exception ignored", error)
+                    self.assertNotIn(b"Traceback", error)
+                    self.assertFalse((home / "station-output").exists())
 
 
 if __name__ == "__main__":

@@ -56,7 +56,7 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
-PUBLISHER_VERSION = "2.4.9"
+PUBLISHER_VERSION = "2.4.10"
 OBSERVATION_MAX_AGE_SECONDS = 1800
 SUPPORTED_TOWN_CARD_API_VERSION = 4
 CONTRACT_VERSION = 2
@@ -195,7 +195,9 @@ def _write_held_snapshot(content: bytes, held: Path) -> None:
             try:
                 partial.unlink(missing_ok=True)
             except OSError as exc:
-                _log(f"could not remove temporary held snapshot {partial}: {exc}")
+                _diagnostic(
+                    f"could not remove temporary held snapshot {partial}: {exc}"
+                )
 
 
 def _validated_snapshot(
@@ -269,7 +271,7 @@ def choose_source(
     try:
         expected_location = configured_station_location()
     except RefusedError as exc:
-        _log(
+        _diagnostic(
             f"private configuration unavailable: {exc}; leaving the held snapshot unchanged"
         )
         # Preserve the selector's path-returning API. run() owns the exit-2
@@ -285,7 +287,7 @@ def choose_source(
             candidate_doc, remote, branch, eligibility_clock=eligibility_clock
         )
     except RefusedError as exc:
-        _log(
+        _diagnostic(
             f"rejected incoming document {candidate}: {exc}; checking the held snapshot"
         )
     else:
@@ -293,7 +295,7 @@ def choose_source(
             try:
                 _write_held_snapshot(content, held)
             except OSError as exc:
-                _log(f"could not remember the ready document: {exc}")
+                _diagnostic(f"could not remember the ready document: {exc}")
             return candidate
     try:
         held_doc = load_document(held)
@@ -1259,7 +1261,7 @@ def push(git_dir: Path, remote: str, branch: str, commit: str | None = None) -> 
             )
         except GitError as exc:
             last = exc
-            _log(f"push attempt {attempt} failed: {exc}")
+            _diagnostic(f"push attempt {attempt} failed: {exc}")
         else:
             return
     raise last if last else GitError("push produced no result")
@@ -1402,7 +1404,9 @@ def read_publication_state(
             )
         except RefusedError as exc:
             if path not in _future_history_warnings:
-                _log(f"warning: ignoring future-dated publication state {path}: {exc}")
+                _diagnostic(
+                    f"warning: ignoring future-dated publication state {path}: {exc}"
+                )
                 _future_history_warnings[path] = digest
             return None
         _future_history_warnings.pop(path, None)
@@ -1462,7 +1466,7 @@ def publication_lock(remote: str, branch: str) -> Iterator[None]:
             try:
                 os.close(descriptor)
             except OSError as exc:
-                _log(f"warning: could not close publication lock {path}: {exc}")
+                _diagnostic(f"warning: could not close publication lock {path}: {exc}")
 
 
 def write_publication_state(
@@ -1494,13 +1498,13 @@ def write_publication_state(
             output.write("\n")
         partial.replace(path)
     except OSError as exc:
-        _log(f"warning: could not write publication state {path}: {exc}")
+        _diagnostic(f"warning: could not write publication state {path}: {exc}")
     finally:
         if partial is not None:
             try:
                 partial.unlink(missing_ok=True)
             except OSError as exc:
-                _log(
+                _diagnostic(
                     f"warning: could not remove temporary publication state {partial}: {exc}"
                 )
 
@@ -1528,13 +1532,15 @@ def write_stamp(issued_at: str) -> None:
     except OSError as exc:
         # This legacy issue-time stamp is retained for production observers.
         # Publication deduplication uses the separate fingerprint state.
-        _log(f"warning: could not write stamp {STAMP}: {exc}")
+        _diagnostic(f"warning: could not write stamp {STAMP}: {exc}")
     finally:
         if partial is not None:
             try:
                 partial.unlink(missing_ok=True)
             except OSError as exc:
-                _log(f"warning: could not remove temporary stamp {partial}: {exc}")
+                _diagnostic(
+                    f"warning: could not remove temporary stamp {partial}: {exc}"
+                )
 
 
 @dataclass(frozen=True)
@@ -1667,7 +1673,7 @@ def _run_publication(
                 state = read_publication_state(remote, branch, eligibility_clock=clock)
                 floor = publication_floor(remote, branch, state)
                 if floor is None:
-                    _log(
+                    _diagnostic(
                         f"no trustworthy publication history for {remote} {branch}; "
                         "local rollback protection unavailable"
                     )

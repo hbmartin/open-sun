@@ -22,7 +22,7 @@ import tempfile
 import threading
 import unittest
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import contextmanager, redirect_stderr
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -80,9 +80,10 @@ class HoldTestCase(unittest.TestCase):
             patcher.start()
             self.addCleanup(patcher.stop)
 
-        # _log resolves the module global on every call, so this captures the
-        # publisher's diagnostics instead of spraying them through the runner.
+        # Capture routine selection summaries separately from warning diagnostics.
         self.logs = io.StringIO()
+        self.diagnostics = io.StringIO()
+        self.enterContext(redirect_stderr(self.diagnostics))
         previous = publish_forecast._log_stream
         publish_forecast._log_stream = self.logs
         self.addCleanup(setattr, publish_forecast, "_log_stream", previous)
@@ -151,8 +152,8 @@ class RememberGoodTest(HoldTestCase):
         original_temporary = tempfile.NamedTemporaryFile
         for operation in ("write", "replace"):
             with self.subTest(operation=operation):
-                self.logs.seek(0)
-                self.logs.truncate(0)
+                self.diagnostics.seek(0)
+                self.diagnostics.truncate(0)
 
                 @contextmanager
                 def output_file(*args, **kwargs):
@@ -181,12 +182,12 @@ class RememberGoodTest(HoldTestCase):
                     self.assertEqual(self.choose(), self.candidate)
                 self.assertEqual(self.held.read_bytes(), previous)
                 self.assertEqual(list(self.held.parent.glob("*.partial")), [])
-                self.assertIn("could not remember", self.logs.getvalue())
+                self.assertIn("could not remember", self.diagnostics.getvalue())
                 self.assertIn(
                     "incomplete cache write"
                     if operation == "write"
                     else "rename failure",
-                    self.logs.getvalue(),
+                    self.diagnostics.getvalue(),
                 )
 
     def test_unexpected_core_errors_are_not_hidden_by_hold_guard(self) -> None:
@@ -329,7 +330,7 @@ class ChooseSourceReadyTest(HoldTestCase):
         )
 
         self.assertEqual(result, self.candidate)
-        self.assertIn("could not remember", self.logs.getvalue())
+        self.assertIn("could not remember", self.diagnostics.getvalue())
 
 
 class ChooseSourceDegradedTest(HoldTestCase):
@@ -443,7 +444,7 @@ class MalformedCandidateTest(HoldTestCase):
             with self.subTest(candidate=candidate):
                 self.write_candidate(candidate)
                 self.assertEqual(self.choose(), self.held)
-                self.assertIn("rejected incoming document", self.logs.getvalue())
+                self.assertIn("rejected incoming document", self.diagnostics.getvalue())
 
     def test_invalid_json_publishes_the_candidate(self) -> None:
         self.write_candidate('{"status": "ready"')
@@ -720,7 +721,7 @@ class ReleaseCohortTest(unittest.TestCase):
             self._transform(release_ids="2a2b510af0e95621")
 
     def test_the_publisher_version_names_this_contract(self) -> None:
-        self.assertEqual(self._transform()["publisher_version"], "2.4.9")
+        self.assertEqual(self._transform()["publisher_version"], "2.4.10")
 
     def test_schema_six_preserves_hourly_values_and_release_attribution(self) -> None:
         row = LeadBucketTest._row("0-1h")

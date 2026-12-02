@@ -51,13 +51,14 @@ import sys
 from collections.abc import Iterable
 from contextlib import closing
 from contextvars import ContextVar
+from dataclasses import dataclass, field as dataclass_field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
-PUBLISHER_VERSION = "1.1.3"
+PUBLISHER_VERSION = "1.1.4"
 
 DEFAULT_PRIOR_DAYS = 7
 
@@ -125,15 +126,24 @@ _log_stream = _CURRENT_STDOUT
 _active_log_stream: ContextVar[Any] = ContextVar(
     "station_log_stream", default=_CURRENT_STDOUT
 )
-_diagnostic_failures: ContextVar[list[Any] | None] = ContextVar(
-    "station_diagnostic_failures", default=None
+
+
+@dataclass
+class _OutputStatus:
+    failures: list[Any] = dataclass_field(default_factory=list)
+    payload_error: OSError | ValueError | None = None
+
+
+_output_status: ContextVar[_OutputStatus | None] = ContextVar(
+    "station_output_status", default=None
 )
 
 
 def _message(stream: Any, message: str) -> None:
     if stream is None:
         return
-    failures = _diagnostic_failures.get()
+    status = _output_status.get()
+    failures = status.failures if status is not None else None
     if failures is not None and any(failed is stream for failed in failures):
         return
     try:
@@ -148,6 +158,24 @@ def _message(stream: Any, message: str) -> None:
 
 def _diagnostic(message: str) -> None:
     _message(sys.stderr, message)
+
+
+def _write_payload(body: str) -> None:
+    stream = sys.stdout
+    if stream is None:
+        return
+    try:
+        stream.write(body)
+        stream.flush()
+    except (OSError, ValueError) as exc:
+        if not isinstance(exc, OSError) and not getattr(stream, "closed", False):
+            raise
+        status = _output_status.get()
+        if status is not None:
+            status.failures.append(stream)
+            status.payload_error = exc
+        # Imported callers own their streams and receive the original failure.
+        raise
 
 
 def _log(message: str) -> None:
@@ -532,8 +560,7 @@ def _run_station(
 
     if print_payload:
         body = json.dumps(documents, allow_nan=False, indent=2)
-        if sys.stdout is not None:
-            sys.stdout.write(body)
+        _write_payload(body)
         return 0
 
     if out_dir is None:
@@ -559,15 +586,15 @@ def _run_station(
 
 
 def _run_with_diagnostics(
-    *, print_payload: bool = False, _failures: list[Any] | None = None, **options: Any
+    *, print_payload: bool = False, _status: _OutputStatus | None = None, **options: Any
 ) -> int:
-    failures = _failures if _failures is not None else []
+    status = _status if _status is not None else _OutputStatus()
     log_token = _active_log_stream.set(sys.stderr if print_payload else sys.stdout)
-    failure_token = _diagnostic_failures.set(failures)
+    failure_token = _output_status.set(status)
     try:
         return _run_station(print_payload=print_payload, **options)
     finally:
-        _diagnostic_failures.reset(failure_token)
+        _output_status.reset(failure_token)
         _active_log_stream.reset(log_token)
 
 
@@ -589,7 +616,7 @@ def run(
 
 
 def _main_with_diagnostics(
-    argv: list[str] | None = None, *, _failures: list[Any] | None = None
+    argv: list[str] | None = None, *, _status: _OutputStatus | None = None
 ) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
     parser.add_argument("--db", help="database path (default: existing aw2sqlite configuration)")
@@ -609,7 +636,7 @@ def _main_with_diagnostics(
     )
     args = parser.parse_args(argv)
     return _run_with_diagnostics(
-        _failures=_failures,
+        _status=_status,
         db_path=args.db,
         out_dir=args.out_dir,
         prior_days=args.prior_days,
@@ -630,7 +657,7 @@ class _DiscardOutput:
         pass
 
 
-def _quiet_failed_diagnostics(failures: list[Any]) -> None:
+def _quiet_failed_streams(failures: list[Any]) -> None:
     # Each deployed publisher is independently runnable, so shutdown recovery
     # stays local rather than requiring another deployed Python module.
     repaired: set[int] = set()
@@ -660,11 +687,19 @@ def _quiet_failed_diagnostics(failures: list[Any]) -> None:
 
 
 def _standalone_main(argv: list[str] | None = None) -> int:
-    failures: list[Any] = []
+    status = _OutputStatus()
+    token = _output_status.set(status)
     try:
-        return _main_with_diagnostics(argv, _failures=failures)
+        try:
+            return _main_with_diagnostics(argv, _status=status)
+        except (OSError, ValueError) as exc:
+            if exc is not status.payload_error:
+                raise
+            _diagnostic(f"could not write --print output: {exc}; exiting 1")
+            return 1
     finally:
-        _quiet_failed_diagnostics(failures)
+        _output_status.reset(token)
+        _quiet_failed_streams(status.failures)
 
 
 if __name__ == "__main__":

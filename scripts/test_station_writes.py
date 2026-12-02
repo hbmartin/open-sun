@@ -2,6 +2,7 @@
 
 import contextlib
 import copy
+import errno
 import io
 import json
 import os
@@ -103,6 +104,164 @@ class StationWriteTests(unittest.TestCase):
 
         with self.assertRaisesRegex(OSError, "payload output failed"):
             self.render(output=Broken(), print_payload=True)
+
+    def test_imported_payload_failures_propagate_without_taking_stream_ownership(self):
+        t = self.t
+        for size in (0, 200000):
+            for operation in ("write", "flush", "closed"):
+                for error_number in (errno.EPIPE, errno.ENOSPC, errno.EIO):
+                    for entry in ("run", "main"):
+                        with self.subTest(
+                            size=size,
+                            operation=operation,
+                            errno=error_number,
+                            entry=entry,
+                        ):
+                            original = OSError(error_number, "injected payload failure")
+
+                            class Output(io.StringIO):
+                                def write(self, text):
+                                    if operation == "write":
+                                        raise original
+                                    return super().write(text)
+
+                                def flush(self):
+                                    if operation == "flush":
+                                        raise original
+                                    return super().flush()
+
+                                def fileno(self):
+                                    raise AssertionError(
+                                        "imported API cannot inspect descriptors"
+                                    )
+
+                            documents = copy.deepcopy(t.documents)
+                            documents["current.json"]["padding"] = "x" * size
+                            output = Output()
+                            if operation == "closed":
+                                output.close()
+                            with (
+                                patch.object(
+                                    station,
+                                    "resolve_database",
+                                    return_value=t.root / "unused.db",
+                                ),
+                                patch.object(
+                                    station, "build_documents", return_value=documents
+                                ),
+                                patch.object(station.os, "dup2") as dup2,
+                                patch.object(
+                                    output, "close", wraps=output.close
+                                ) as close,
+                                contextlib.redirect_stdout(output),
+                                contextlib.redirect_stderr(io.StringIO()),
+                                self.assertRaises(
+                                    ValueError if operation == "closed" else OSError
+                                ) as caught,
+                            ):
+                                if entry == "main":
+                                    station.main(["--print"])
+                                else:
+                                    station.run(print_payload=True)
+                            if operation != "closed":
+                                self.assertIs(caught.exception, original)
+                            close.assert_not_called()
+                            dup2.assert_not_called()
+                            self.assertEqual(output.closed, operation == "closed")
+                            self.assertEqual(
+                                {
+                                    p.name: p.read_bytes()
+                                    for p in t.destination.iterdir()
+                                },
+                                t.original,
+                            )
+
+    def test_standalone_payload_failures_exit_one_and_repair_only_failed_streams(self):
+        t = self.t
+        for operation in ("write", "flush", "closed"):
+            for error_number in (errno.EPIPE, errno.ENOSPC, errno.EIO):
+                for broken_diagnostic in (False, True):
+                    with self.subTest(
+                        operation=operation,
+                        errno=error_number,
+                        broken_diagnostic=broken_diagnostic,
+                    ):
+
+                        class Output(io.StringIO):
+                            def write(self, text):
+                                if operation == "write":
+                                    raise OSError(
+                                        error_number, "injected write failure"
+                                    )
+                                return super().write(text)
+
+                            def flush(self):
+                                if operation == "flush":
+                                    raise OSError(
+                                        error_number, "injected flush failure"
+                                    )
+                                return super().flush()
+
+                        output = Output()
+                        if operation == "closed":
+                            output.close()
+                        error = Output() if broken_diagnostic else io.StringIO()
+                        if broken_diagnostic and operation == "closed":
+                            error.close()
+                        with (
+                            patch.object(
+                                station,
+                                "resolve_database",
+                                return_value=t.root / "unused.db",
+                            ),
+                            patch.object(
+                                station, "build_documents", return_value=t.documents
+                            ),
+                            patch.object(station.sys, "stdout", output),
+                            patch.object(station.sys, "stderr", error),
+                        ):
+                            self.assertEqual(station._standalone_main(["--print"]), 1)
+                            self.assertIsNot(station.sys.stdout, output)
+                            if not broken_diagnostic:
+                                self.assertIs(station.sys.stderr, error)
+                                self.assertIn(
+                                    "could not write --print output", error.getvalue()
+                                )
+                        self.assertEqual(
+                            {p.name: p.read_bytes() for p in t.destination.iterdir()},
+                            t.original,
+                        )
+
+    def test_standalone_does_not_classify_serialization_or_file_failures_as_payload_errors(
+        self,
+    ):
+        for print_payload in (False, True):
+            original = (
+                ValueError("original serialization failure")
+                if print_payload
+                else OSError("original file failure")
+            )
+            with (
+                self.subTest(print_payload=print_payload),
+                patch.object(
+                    station, "resolve_database", return_value=self.t.root / "unused.db"
+                ),
+                patch.object(station, "build_documents", return_value=self.t.documents),
+                patch.object(station.json, "dumps", side_effect=original)
+                if print_payload
+                else patch.object(station, "_write_document", side_effect=original),
+                contextlib.redirect_stdout(io.StringIO()) as output,
+                contextlib.redirect_stderr(io.StringIO()) as error,
+                self.assertRaises(type(original)) as caught,
+            ):
+                station._standalone_main(
+                    ["--print"]
+                    if print_payload
+                    else ["--out-dir", str(self.t.destination)]
+                )
+            self.assertIs(caught.exception, original)
+            self.assertEqual(output.getvalue(), "")
+            self.assertEqual(error.getvalue(), "")
 
     def test_log_routing_restores_current_streams_after_success_and_failure(self):
         for print_payload in (False, True):
@@ -378,6 +537,8 @@ class StationWriteTests(unittest.TestCase):
                 for process in processes:
                     _, error = process.communicate(timeout=10)
                     self.assertEqual(process.returncode, 0, error)
+                for name in accepted:
+                    self.assertIn((t.destination / name).read_bytes(), accepted[name])
                 self.assertEqual(list(t.destination.glob("*.partial")), [])
             finally:
                 for process in processes:
