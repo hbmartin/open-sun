@@ -382,12 +382,14 @@ class PublicationDiagnosticTests(unittest.TestCase):
                 self.subTest(flags=flags),
                 patch.object(publisher, "publication_lock") as lock,
                 patch.object(publisher, "build_commit") as build,
+                contextlib.redirect_stderr(io.StringIO()) as error,
             ):
                 result, failed = publisher._run_with_output(
                     source=t.source, include_dir="", now=NOW, **flags
                 )
                 self.assertEqual((result.exit_code, result.outcome), (2, "refused"))
                 self.assertFalse(failed)
+                self.assertIn("--include-dir must not be empty", error.getvalue())
                 lock.assert_not_called()
                 build.assert_not_called()
                 self.assertEqual((t.state.read_bytes(), t.stamp.read_bytes()), history)

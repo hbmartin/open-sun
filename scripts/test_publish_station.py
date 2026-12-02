@@ -123,7 +123,7 @@ class StationPreparationTests(unittest.TestCase):
         self.documents = {
             "current.json": {
                 "data": {"outTemp": 61},
-                "metadata": {"publisher_version": "1.1.2"},
+                "metadata": {"publisher_version": "1.1.3"},
             },
             "daily.json": {"data": [{"date": "2026-10-22"}]},
             "hourly.json": {"data": {"2026-10-22": [None]}},
@@ -163,22 +163,26 @@ class StationPreparationTests(unittest.TestCase):
 
     def test_success_serializes_all_documents_before_the_first_write(self):
         serialise = station.serialise
-        write_bytes = Path.write_bytes
+        open_file = Path.open
         prepared = []
+        created = []
 
         def serialize(document):
             prepared.append(document)
             return serialise(document)
 
-        def write(path, body):
-            self.assertEqual(prepared, list(self.documents.values()))
-            return write_bytes(path, body)
+        def opening(path, mode="r", *args, **kwargs):
+            if mode == "xb":
+                self.assertEqual(prepared, list(self.documents.values()))
+                created.append(path)
+            return open_file(path, mode, *args, **kwargs)
 
         with (
             patch.object(station, "serialise", serialize),
-            patch.object(Path, "write_bytes", write),
+            patch.object(Path, "open", opening),
         ):
             self.assertEqual(self.run_station(self.documents), 0)
+        self.assertEqual(len(created), 3)
         self.assertEqual(
             {path.name: path.read_bytes() for path in self.destination.iterdir()},
             {name: serialise(document) for name, document in self.documents.items()},
