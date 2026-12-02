@@ -592,7 +592,6 @@ class PublisherTownCardTest(unittest.TestCase):
 
         for name, content in invalid:
             with self.subTest(name=name):
-                self.safety_clock.return_value = NOW
                 self.stamp.write_bytes(baseline[0])
                 self.state.write_bytes(baseline[1])
                 self.source.write_bytes(valid)
@@ -808,8 +807,9 @@ class PublisherTownCardTest(unittest.TestCase):
                     "future",
                     "malformed",
                 ):
-                    with self.subTest(
-                        status=status, failure=failure, hold=availability
+                    with (
+                        self.subTest(status=status, failure=failure, hold=availability),
+                        patch.object(publisher, "_utc_now", return_value=clock),
                     ):
                         if availability == "missing":
                             held.unlink(missing_ok=True)
@@ -882,6 +882,17 @@ class PublisherTownCardTest(unittest.TestCase):
                                 self.assertIn(
                                     "no usable held ready document", routine.getvalue()
                                 )
+                                reason = {
+                                    "missing": "cannot read",
+                                    "expired": "too old (7.0h)",
+                                    "future": "in the future",
+                                    "malformed": "hourly[0]: expected an object",
+                                }[availability]
+                                self.assertIn(reason, routine.getvalue())
+                                if availability == "missing":
+                                    self.assertIn(str(held), routine.getvalue())
+                                elif availability == "expired":
+                                    self.assertNotIn("older than", routine.getvalue())
                             # Direct run never consults the hold, even after wrapper fallback succeeds.
                             unchanged = self.stamp.read_bytes(), self.state.read_bytes()
                             current_pushes = self.push.call_count
