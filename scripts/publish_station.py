@@ -52,7 +52,7 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
-PUBLISHER_VERSION = "1.1.1"
+PUBLISHER_VERSION = "1.1.2"
 
 DEFAULT_PRIOR_DAYS = 7
 
@@ -461,10 +461,10 @@ def run(
         )
         return 2
 
+    prepared = {name: serialise(document) for name, document in documents.items()}
     destination = Path(out_dir)
     destination.mkdir(parents=True, exist_ok=True)
-    for name, document in documents.items():
-        body = serialise(document)
+    for name, body in prepared.items():
         # Write then replace so a reader never sees a half-written file.
         temporary = destination / f".{name}.partial"
         temporary.write_bytes(body)

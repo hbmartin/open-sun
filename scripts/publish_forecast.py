@@ -50,12 +50,13 @@ import tomllib
 import traceback
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager, nullcontext
-from dataclasses import dataclass
+from contextvars import ContextVar
+from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
-PUBLISHER_VERSION = "2.4.7"
+PUBLISHER_VERSION = "2.4.8"
 OBSERVATION_MAX_AGE_SECONDS = 1800
 SUPPORTED_TOWN_CARD_API_VERSION = 4
 CONTRACT_VERSION = 2
@@ -102,8 +103,46 @@ KNOWN_LEAD_BUCKETS = frozenset(
 _log_stream = sys.stdout
 
 
+@dataclass
+class _OutputStatus:
+    failures: list[tuple[Any, OSError | ValueError]] = field(default_factory=list)
+
+    def error_for(self, stream: Any) -> OSError | ValueError | None:
+        return next(
+            (error for failed, error in self.failures if failed is stream), None
+        )
+
+
+_output_status: ContextVar[_OutputStatus | None] = ContextVar(
+    "publication_output", default=None
+)
+
+
+def _write_output(stream: Any, text: str) -> OSError | ValueError | None:
+    """Attempt stream I/O once; failed caller-owned streams remain untouched."""
+    status = _output_status.get()
+    if status is not None:
+        previous = status.error_for(stream)
+        if previous is not None:
+            return previous
+    try:
+        stream.write(text)
+        stream.flush()
+    except (OSError, ValueError) as exc:
+        if not isinstance(exc, OSError) and not getattr(stream, "closed", False):
+            raise
+        if status is not None:
+            status.failures.append((stream, exc))
+        return exc
+    return None
+
+
+def _diagnostic(message: str) -> None:
+    _write_output(sys.stderr, message + "\n")
+
+
 def _log(message: str) -> None:
-    print(message, file=_log_stream, flush=True)
+    _write_output(_log_stream, message + "\n")
 
 
 def _utc_now() -> datetime:
@@ -1223,8 +1262,8 @@ def push(git_dir: Path, remote: str, branch: str, commit: str | None = None) -> 
 
 def _report_card_failure(reason: str) -> None:
     """Report an unexpected optional-helper failure from its exception handler."""
-    print(f"warning: omitting town-card.json: {reason}", file=sys.stderr, flush=True)
-    traceback.print_exc()
+    _diagnostic(f"warning: omitting town-card.json: {reason}")
+    _diagnostic(traceback.format_exc().rstrip("\n"))
 
 
 def prepare_town_card(payload: dict[str, Any], current: Any) -> PreparedFile | None:
@@ -1244,12 +1283,10 @@ def prepare_town_card(payload: dict[str, Any], current: Any) -> PreparedFile | N
         f"location {getattr(helper, '__file__', '<unknown>')}"
     )
     if type(api_version) is not int or api_version != SUPPORTED_TOWN_CARD_API_VERSION:
-        print(
+        _diagnostic(
             "warning: omitting town-card.json: incompatible helper API "
             f"(expected {SUPPORTED_TOWN_CARD_API_VERSION}, actual {api_version!r}, "
-            f"helper {getattr(helper, '__file__', '<unknown>')})",
-            file=sys.stderr,
-            flush=True,
+            f"helper {getattr(helper, '__file__', '<unknown>')})"
         )
         return None
 
@@ -1273,15 +1310,15 @@ def prepare_town_card(payload: dict[str, Any], current: Any) -> PreparedFile | N
         card = build_town_card(
             payload,
             current,
-            diagnostic=lambda message: print(
-                f"warning: town-card.json: {message}", file=sys.stderr, flush=True
+            diagnostic=lambda message: _diagnostic(
+                f"warning: town-card.json: {message}"
             ),
         )
         if not isinstance(card, dict):
             raise TypeError("town-card builder must return an object")
         return PreparedFile.document(card)
     except CardInputError as exc:
-        print(f"warning: omitting town-card.json: {exc}", file=sys.stderr, flush=True)
+        _diagnostic(f"warning: omitting town-card.json: {exc}")
     except Exception:
         _report_card_failure("unexpected error")
     return None
@@ -1524,6 +1561,7 @@ class PublicationResult:
     exit_code: int
     outcome: str
     receipt: PublicationReceipt | None = None
+    output_failed: bool = False
 
 
 def _run_publication(
@@ -1542,6 +1580,11 @@ def _run_publication(
     _log_stream = sys.stderr if print_payload else sys.stdout
 
     try:
+        if isinstance(include_dir, str) and not include_dir:
+            raise RefusedError(
+                "--include-dir must not be empty; omit it for forecast-only publication"
+            )
+        staging = Path(include_dir) if include_dir is not None else None
         source_bytes, document = _read_document(resolve_source(source))
         expected_location = configured_station_location()
         # Refuse known bad input before a potentially long lock wait. Inspection
@@ -1555,10 +1598,10 @@ def _run_publication(
             expected_location=expected_location,
         )
         extra_blobs, current = (
-            collect_extra_blobs(Path(include_dir)) if include_dir else ({}, None)
+            collect_extra_blobs(staging) if staging is not None else ({}, None)
         )
     except RefusedError as exc:
-        print(f"refusing to publish: {exc}", file=sys.stderr, flush=True)
+        _diagnostic(f"refusing to publish: {exc}")
         return PublicationResult(2, "refused"), None
 
     body = None
@@ -1569,9 +1612,7 @@ def _run_publication(
                 # Station files may have advanced while another publisher held
                 # the lock. Only this fresh snapshot is authoritative.
                 extra_blobs, current = (
-                    collect_extra_blobs(Path(include_dir))
-                    if include_dir
-                    else ({}, None)
+                    collect_extra_blobs(staging) if staging is not None else ({}, None)
                 )
                 missing = station_names.difference(extra_blobs)
                 if missing:
@@ -1653,10 +1694,10 @@ def _run_publication(
                 write_stamp(issued_at)
             write_publication_state(fingerprint, remote, branch, issued_at)
     except RefusedError as exc:
-        print(f"refusing to publish: {exc}", file=sys.stderr, flush=True)
+        _diagnostic(f"refusing to publish: {exc}")
         return PublicationResult(2, "refused"), body
     except GitError as exc:
-        print(f"publish failed: {exc}", file=sys.stderr, flush=True)
+        _diagnostic(f"publish failed: {exc}")
         return PublicationResult(3, "failed"), body
     _log(
         f"published {issued_at} ({payload['status']}) as {commit[:12]} "
@@ -1682,23 +1723,24 @@ def _run_publication(
 
 
 def _run_with_output(
-    *, print_payload: bool = False, **options: Any
+    *, print_payload: bool = False, _status: _OutputStatus | None = None, **options: Any
 ) -> tuple[PublicationResult, bool]:
     """Emit handled output after unlocking, retaining the publication outcome."""
-    result, body = _run_publication(print_payload=print_payload, **options)
-    if print_payload and body is not None:
-        try:
-            sys.stdout.write(body.decode("utf-8"))
-            sys.stdout.flush()
-        except OSError as exc:
-            print(
-                f"warning: could not write --print output: {exc}; "
-                f"publication outcome remains {result.outcome} (exit {result.exit_code})",
-                file=sys.stderr,
-                flush=True,
-            )
-            return result, True
-    return result, False
+    status = _status if _status is not None else _OutputStatus()
+    token = _output_status.set(status)
+    try:
+        result, body = _run_publication(print_payload=print_payload, **options)
+        if print_payload and body is not None:
+            error = _write_output(sys.stdout, body.decode("utf-8"))
+            if error is not None:
+                _diagnostic(
+                    f"warning: could not write --print output: {error}; "
+                    f"publication outcome remains {result.outcome} (exit {result.exit_code})"
+                )
+        failed = bool(status.failures)
+        return replace(result, output_failed=failed), failed
+    finally:
+        _output_status.reset(token)
 
 
 def run_with_receipt(
@@ -1753,7 +1795,9 @@ def run(
     ).exit_code
 
 
-def main(argv: list[str] | None = None) -> int:
+def _main_with_output(
+    argv: list[str] | None = None, *, _status: _OutputStatus | None = None
+) -> tuple[PublicationResult, bool]:
     parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
     parser.add_argument("--source", help="forecast.json (default: active project or validated checkout sibling)")
     parser.add_argument("--remote", default=DEFAULT_REMOTE, help="git remote to push to")
@@ -1771,7 +1815,8 @@ def main(argv: list[str] | None = None) -> int:
         help="directory containing current.json, daily.json and hourly.json to publish alongside",
     )
     args = parser.parse_args(argv)
-    result, output_failed = _run_with_output(
+    return _run_with_output(
+        _status=_status,
         source=args.source,
         remote=args.remote,
         branch=args.branch,
@@ -1781,13 +1826,60 @@ def main(argv: list[str] | None = None) -> int:
         force=args.force,
         include_dir=args.include_dir,
     )
-    if output_failed:
-        # Only the CLI owns stdout's descriptor. Discard buffered bytes so the
-        # interpreter's shutdown flush cannot replace the result with exit 120.
-        with open(os.devnull, "wb") as sink:
-            os.dup2(sink.fileno(), sys.stdout.fileno())
+
+
+def main(argv: list[str] | None = None) -> int:
+    result, _ = _main_with_output(argv)
     return result.exit_code
 
 
+class _DiscardOutput:
+    """Unbuffered shutdown sink when a process-owned descriptor cannot be repaired."""
+
+    def write(self, text: str) -> int:
+        return len(text)
+
+    def flush(self) -> None:
+        pass
+
+
+def _quiet_failed_standard_streams(status: _OutputStatus) -> None:
+    repaired: set[int] = set()
+    for name in ("stdout", "stderr"):
+        stream = getattr(sys, name)
+        if status.error_for(stream) is None:
+            continue
+        try:
+            descriptor = stream.fileno()
+            if type(descriptor) is not int or descriptor < 0:
+                raise ValueError("unsupported standard-stream descriptor")
+            if descriptor not in repaired:
+                sink = os.open(os.devnull, os.O_WRONLY)
+                try:
+                    if sink != descriptor:
+                        os.dup2(sink, descriptor)
+                finally:
+                    if sink != descriptor:
+                        os.close(sink)
+                repaired.add(descriptor)
+        except (OSError, ValueError, AttributeError):
+            # Standalone execution owns these references; imported APIs never
+            # invoke this recovery or replace a caller's stream.
+            setattr(sys, name, _DiscardOutput())
+            try:
+                stream.close()
+            except (OSError, ValueError, AttributeError):
+                pass
+
+
+def _standalone_main(argv: list[str] | None = None) -> int:
+    status = _OutputStatus()
+    try:
+        result, _ = _main_with_output(argv, _status=status)
+        return result.exit_code
+    finally:
+        _quiet_failed_standard_streams(status)
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(_standalone_main())
