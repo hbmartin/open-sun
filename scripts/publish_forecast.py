@@ -56,7 +56,7 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
-PUBLISHER_VERSION = "2.4.8"
+PUBLISHER_VERSION = "2.4.9"
 OBSERVATION_MAX_AGE_SECONDS = 1800
 SUPPORTED_TOWN_CARD_API_VERSION = 4
 CONTRACT_VERSION = 2
@@ -97,10 +97,15 @@ KNOWN_LEAD_BUCKETS = frozenset(
 )
 
 
-# Diagnostics normally go to stdout so launchd files them under
+# Routine logs normally go to stdout so launchd files them under
 # grounded-predict.log rather than the error log. Under --print, stdout is the
 # payload channel, so they move aside to keep the JSON pipeable.
-_log_stream = sys.stdout
+_CURRENT_STDOUT = object()
+# A private override remains useful to diagnostics-only callers and tests.
+_log_stream = _CURRENT_STDOUT
+_active_log_stream: ContextVar[Any] = ContextVar(
+    "publication_log_stream", default=_CURRENT_STDOUT
+)
 
 
 @dataclass
@@ -120,6 +125,8 @@ _output_status: ContextVar[_OutputStatus | None] = ContextVar(
 
 def _write_output(stream: Any, text: str) -> OSError | ValueError | None:
     """Attempt stream I/O once; failed caller-owned streams remain untouched."""
+    if stream is None:
+        return None
     status = _output_status.get()
     if status is not None:
         previous = status.error_for(stream)
@@ -142,7 +149,10 @@ def _diagnostic(message: str) -> None:
 
 
 def _log(message: str) -> None:
-    _write_output(_log_stream, message + "\n")
+    stream = _active_log_stream.get()
+    if stream is _CURRENT_STDOUT:
+        stream = sys.stdout if _log_stream is _CURRENT_STDOUT else _log_stream
+    _write_output(stream, message + "\n")
 
 
 def _utc_now() -> datetime:
@@ -1576,9 +1586,6 @@ def _run_publication(
     include_dir: str | Path | None = None,
     now: datetime | None = None,
 ) -> tuple[PublicationResult, bytes | None]:
-    global _log_stream  # noqa: PLW0603 - one process-wide output channel
-    _log_stream = sys.stderr if print_payload else sys.stdout
-
     try:
         if isinstance(include_dir, str) and not include_dir:
             raise RefusedError(
@@ -1728,6 +1735,7 @@ def _run_with_output(
     """Emit handled output after unlocking, retaining the publication outcome."""
     status = _status if _status is not None else _OutputStatus()
     token = _output_status.set(status)
+    log_token = _active_log_stream.set(sys.stderr if print_payload else sys.stdout)
     try:
         result, body = _run_publication(print_payload=print_payload, **options)
         if print_payload and body is not None:
@@ -1740,6 +1748,7 @@ def _run_with_output(
         failed = bool(status.failures)
         return replace(result, output_failed=failed), failed
     finally:
+        _active_log_stream.reset(log_token)
         _output_status.reset(token)
 
 

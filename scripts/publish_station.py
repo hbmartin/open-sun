@@ -32,7 +32,8 @@ The consumers are ``lib/schemas.ts`` (``CurrentWeatherApiResponseSchema``,
 on ``main``; this script and those must change together.
 
 Exit codes:
-    0  documents written
+    0  documents written or printed
+    1  unexpected serialization or file/payload I/O error
     2  refused: the database is missing, empty, or would yield a document the
        consumer rejects (nothing is written, so the last good publish keeps
        serving)
@@ -43,16 +44,20 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
 import sqlite3
+import stat
 import sys
 from collections.abc import Iterable
 from contextlib import closing
+from contextvars import ContextVar
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 from zoneinfo import ZoneInfo
 
-PUBLISHER_VERSION = "1.1.2"
+PUBLISHER_VERSION = "1.1.3"
 
 DEFAULT_PRIOR_DAYS = 7
 
@@ -112,14 +117,44 @@ class RefusedError(Exception):
     """The database would yield a document the consumer rejects."""
 
 
-# Diagnostics go to stdout so launchd files them under grounded-predict.log
+# Routine logs go to stdout so launchd files them under grounded-predict.log
 # rather than the error log, where routine success would look like a fault.
 # Under --print stdout is the payload channel, so they move aside.
-_log_stream = sys.stdout
+_CURRENT_STDOUT = object()
+_log_stream = _CURRENT_STDOUT
+_active_log_stream: ContextVar[Any] = ContextVar(
+    "station_log_stream", default=_CURRENT_STDOUT
+)
+_diagnostic_failures: ContextVar[list[Any] | None] = ContextVar(
+    "station_diagnostic_failures", default=None
+)
+
+
+def _message(stream: Any, message: str) -> None:
+    if stream is None:
+        return
+    failures = _diagnostic_failures.get()
+    if failures is not None and any(failed is stream for failed in failures):
+        return
+    try:
+        stream.write(message + "\n")
+        stream.flush()
+    except (OSError, ValueError) as exc:
+        if not isinstance(exc, OSError) and not getattr(stream, "closed", False):
+            raise
+        if failures is not None:
+            failures.append(stream)
+
+
+def _diagnostic(message: str) -> None:
+    _message(sys.stderr, message)
 
 
 def _log(message: str) -> None:
-    print(message, file=_log_stream, flush=True)
+    stream = _active_log_stream.get()
+    if stream is _CURRENT_STDOUT:
+        stream = sys.stdout if _log_stream is _CURRENT_STDOUT else _log_stream
+    _message(stream, message)
 
 
 def _import_library() -> tuple[Any, Any, Any]:
@@ -433,7 +468,54 @@ def build_documents(
     return documents
 
 
-def run(
+def _write_document(destination: Path, body: bytes) -> None:
+    """Replace one document using an exclusively created, writer-owned sibling."""
+    try:
+        mode = stat.S_IMODE(destination.stat().st_mode)
+    except FileNotFoundError:
+        mode = None
+    temporary = None
+    try:
+        for _ in range(10):
+            candidate = destination.with_name(
+                f".{destination.name}.{uuid4().hex}.partial"
+            )
+            try:
+                output = candidate.open("xb")
+            except FileExistsError:
+                continue
+            temporary = candidate
+            break
+        else:
+            raise FileExistsError(
+                f"could not create a unique temporary file for {destination}"
+            )
+        try:
+            if mode is not None:
+                os.fchmod(output.fileno(), mode)
+            output.write(body)
+        except BaseException:
+            try:
+                output.close()
+            except OSError as exc:
+                _diagnostic(
+                    f"warning: could not close station temporary {temporary}: {exc}"
+                )
+            raise
+        else:
+            output.close()
+        temporary.replace(destination)
+    finally:
+        if temporary is not None:
+            try:
+                temporary.unlink(missing_ok=True)
+            except OSError as exc:
+                _diagnostic(
+                    f"warning: could not remove station temporary {temporary}: {exc}"
+                )
+
+
+def _run_station(
     *,
     db_path: str | Path | None = None,
     out_dir: str | Path | None = None,
@@ -441,34 +523,28 @@ def run(
     tz: str = STATION_TIME_ZONE,
     print_payload: bool = False,
 ) -> int:
-    global _log_stream  # noqa: PLW0603 - one process-wide output channel
-    _log_stream = sys.stderr if print_payload else sys.stdout
-
     try:
         database = resolve_database(db_path)
         documents = build_documents(db_path=str(database), prior_days=prior_days, tz=tz)
     except RefusedError as exc:
-        print(f"refusing to publish station data: {exc}", file=sys.stderr, flush=True)
+        _diagnostic(f"refusing to publish station data: {exc}")
         return 2
 
     if print_payload:
-        sys.stdout.write(json.dumps(documents, indent=2))
+        body = json.dumps(documents, allow_nan=False, indent=2)
+        if sys.stdout is not None:
+            sys.stdout.write(body)
         return 0
 
     if out_dir is None:
-        print(
-            "--out-dir is required unless --print is given", file=sys.stderr, flush=True
-        )
+        _diagnostic("--out-dir is required unless --print is given")
         return 2
 
     prepared = {name: serialise(document) for name, document in documents.items()}
     destination = Path(out_dir)
     destination.mkdir(parents=True, exist_ok=True)
     for name, body in prepared.items():
-        # Write then replace so a reader never sees a half-written file.
-        temporary = destination / f".{name}.partial"
-        temporary.write_bytes(body)
-        temporary.replace(destination / name)
+        _write_document(destination / name, body)
         _log(f"wrote {name}: {len(body)} bytes")
 
     days = len(documents["daily.json"]["data"])
@@ -482,7 +558,39 @@ def run(
     return 0
 
 
-def main(argv: list[str] | None = None) -> int:
+def _run_with_diagnostics(
+    *, print_payload: bool = False, _failures: list[Any] | None = None, **options: Any
+) -> int:
+    failures = _failures if _failures is not None else []
+    log_token = _active_log_stream.set(sys.stderr if print_payload else sys.stdout)
+    failure_token = _diagnostic_failures.set(failures)
+    try:
+        return _run_station(print_payload=print_payload, **options)
+    finally:
+        _diagnostic_failures.reset(failure_token)
+        _active_log_stream.reset(log_token)
+
+
+def run(
+    *,
+    db_path: str | Path | None = None,
+    out_dir: str | Path | None = None,
+    prior_days: int = DEFAULT_PRIOR_DAYS,
+    tz: str = STATION_TIME_ZONE,
+    print_payload: bool = False,
+) -> int:
+    return _run_with_diagnostics(
+        db_path=db_path,
+        out_dir=out_dir,
+        prior_days=prior_days,
+        tz=tz,
+        print_payload=print_payload,
+    )
+
+
+def _main_with_diagnostics(
+    argv: list[str] | None = None, *, _failures: list[Any] | None = None
+) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
     parser.add_argument("--db", help="database path (default: existing aw2sqlite configuration)")
     parser.add_argument("--out-dir", help="directory to write the documents into")
@@ -500,7 +608,8 @@ def main(argv: list[str] | None = None) -> int:
         help="write the documents to stdout instead of the output directory",
     )
     args = parser.parse_args(argv)
-    return run(
+    return _run_with_diagnostics(
+        _failures=_failures,
         db_path=args.db,
         out_dir=args.out_dir,
         prior_days=args.prior_days,
@@ -509,5 +618,54 @@ def main(argv: list[str] | None = None) -> int:
     )
 
 
+def main(argv: list[str] | None = None) -> int:
+    return _main_with_diagnostics(argv)
+
+
+class _DiscardOutput:
+    def write(self, text: str) -> int:
+        return len(text)
+
+    def flush(self) -> None:
+        pass
+
+
+def _quiet_failed_diagnostics(failures: list[Any]) -> None:
+    # Each deployed publisher is independently runnable, so shutdown recovery
+    # stays local rather than requiring another deployed Python module.
+    repaired: set[int] = set()
+    for name in ("stdout", "stderr"):
+        stream = getattr(sys, name)
+        if not any(failed is stream for failed in failures):
+            continue
+        try:
+            descriptor = stream.fileno()
+            if type(descriptor) is not int or descriptor < 0:
+                raise ValueError("unsupported standard-stream descriptor")
+            if descriptor not in repaired:
+                sink = os.open(os.devnull, os.O_WRONLY)
+                try:
+                    if sink != descriptor:
+                        os.dup2(sink, descriptor)
+                finally:
+                    if sink != descriptor:
+                        os.close(sink)
+                repaired.add(descriptor)
+        except (OSError, ValueError, AttributeError):
+            setattr(sys, name, _DiscardOutput())
+            try:
+                stream.close()
+            except (OSError, ValueError, AttributeError):
+                pass
+
+
+def _standalone_main(argv: list[str] | None = None) -> int:
+    failures: list[Any] = []
+    try:
+        return _main_with_diagnostics(argv, _failures=failures)
+    finally:
+        _quiet_failed_diagnostics(failures)
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(_standalone_main())
