@@ -55,7 +55,7 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
-PUBLISHER_VERSION = "2.4.6"
+PUBLISHER_VERSION = "2.4.7"
 OBSERVATION_MAX_AGE_SECONDS = 1800
 SUPPORTED_TOWN_CARD_API_VERSION = 4
 CONTRACT_VERSION = 2
@@ -1053,6 +1053,7 @@ station documents do not carry that release marker.
 RESERVED_BRANCH_FILES = frozenset(
     {"README.md", "forecast.json", "vercel.json", "town-card.json"}
 )
+REQUIRED_STATION_FILES = frozenset({"current.json", "daily.json", "hourly.json"})
 
 DATA_BRANCH_VERCEL = """\
 {
@@ -1136,9 +1137,17 @@ def collect_extra_blobs(include_dir: Path) -> tuple[dict[str, PreparedFile], Any
         msg = f"--include-dir {include_dir} is not a directory"
         raise RefusedError(msg)
 
+    paths = sorted(include_dir.glob("*.json"))
+    missing = REQUIRED_STATION_FILES.difference(path.name for path in paths)
+    if missing:
+        raise RefusedError(
+            f"--include-dir {include_dir} is missing required station files: "
+            + ", ".join(sorted(missing))
+        )
+
     blobs: dict[str, PreparedFile] = {}
     current = None
-    for path in sorted(include_dir.glob("*.json")):
+    for path in paths:
         if path.name in RESERVED_BRANCH_FILES:
             # Silently overwriting forecast.json with a station document would
             # be an unusually quiet way to lose the forecast.
@@ -1155,9 +1164,6 @@ def collect_extra_blobs(include_dir: Path) -> tuple[dict[str, PreparedFile], Any
         if path.name == "current.json":
             current = document
 
-    if not blobs:
-        msg = f"--include-dir {include_dir} contains no .json files"
-        raise RefusedError(msg)
     return blobs, current
 
 
@@ -1520,7 +1526,7 @@ class PublicationResult:
     receipt: PublicationReceipt | None = None
 
 
-def run_with_receipt(
+def _run_publication(
     *,
     source: str | Path | None = None,
     remote: str = DEFAULT_REMOTE,
@@ -1531,7 +1537,7 @@ def run_with_receipt(
     force: bool = False,
     include_dir: str | Path | None = None,
     now: datetime | None = None,
-) -> PublicationResult:
+) -> tuple[PublicationResult, bytes | None]:
     global _log_stream  # noqa: PLW0603 - one process-wide output channel
     _log_stream = sys.stderr if print_payload else sys.stdout
 
@@ -1540,9 +1546,12 @@ def run_with_receipt(
         expected_location = configured_station_location()
         # Refuse known bad input before a potentially long lock wait. Inspection
         # modes can use this preparation; real publication prepares again below.
+        preparation_time = now
+        if preparation_time is None:
+            preparation_time = _utc_now() if dry_run or no_push else datetime.now(UTC)
         payload, forecast_file = prepare_publishable_forecast(
             document,
-            now if now is not None else _utc_now(),
+            preparation_time,
             expected_location=expected_location,
         )
         extra_blobs, current = (
@@ -1550,7 +1559,7 @@ def run_with_receipt(
         )
     except RefusedError as exc:
         print(f"refusing to publish: {exc}", file=sys.stderr, flush=True)
-        return PublicationResult(2, "refused")
+        return PublicationResult(2, "refused"), None
 
     body = None
     station_names = frozenset(extra_blobs)
@@ -1602,7 +1611,7 @@ def run_with_receipt(
                         else ""
                     )
                 )
-                return PublicationResult(0, "dry-run")
+                return PublicationResult(0, "dry-run"), body
 
             if not no_push:
                 issued = datetime.fromisoformat(issued_at)
@@ -1617,7 +1626,7 @@ def run_with_receipt(
                 refuse_rollback(issued, floor)
                 if not force and state is not None and state.fingerprint == fingerprint:
                     _log(f"{issued_at}: publication state unchanged; skipping")
-                    return PublicationResult(0, "unchanged")
+                    return PublicationResult(0, "unchanged"), body
 
             temporary = tempfile.mkdtemp(
                 prefix="grounded-publish.", dir=Path.home() / "Library/Caches"
@@ -1634,7 +1643,7 @@ def run_with_receipt(
                     # Keep the debug repo so operators can inspect its tree.
                     _log(f"built {commit} (not pushed); inspect with:")
                     _log(f"  git --git-dir {git_dir} cat-file -p {commit}^{{tree}}")
-                    return PublicationResult(0, "built-only")
+                    return PublicationResult(0, "built-only"), body
                 push(git_dir, remote, branch, commit)
             finally:
                 if not no_push:
@@ -1645,34 +1654,77 @@ def run_with_receipt(
             write_publication_state(fingerprint, remote, branch, issued_at)
     except RefusedError as exc:
         print(f"refusing to publish: {exc}", file=sys.stderr, flush=True)
-        return PublicationResult(2, "refused")
+        return PublicationResult(2, "refused"), body
     except GitError as exc:
         print(f"publish failed: {exc}", file=sys.stderr, flush=True)
-        return PublicationResult(3, "failed")
-    finally:
-        # A slow pipe or pager must never hold the destination lock. Retain
-        # prepared output on later refusal/failure, including early returns.
-        if print_payload and body is not None:
-            sys.stdout.write(body.decode("utf-8"))
-            sys.stdout.flush()
+        return PublicationResult(3, "failed"), body
     _log(
         f"published {issued_at} ({payload['status']}) as {commit[:12]} "
         f"to {branch}: {len(body)} bytes"
         + (f" + {', '.join(sorted(extra_blobs))}" if extra_blobs else "")
     )
-    return PublicationResult(
-        0,
-        "pushed",
-        PublicationReceipt(
-            commit,
-            body,
-            hashlib.sha256(source_bytes).hexdigest(),
-            issued_at,
-            payload["published_at"],
-            remote,
-            branch,
+    return (
+        PublicationResult(
+            0,
+            "pushed",
+            PublicationReceipt(
+                commit,
+                body,
+                hashlib.sha256(source_bytes).hexdigest(),
+                issued_at,
+                payload["published_at"],
+                remote,
+                branch,
+            ),
         ),
+        body,
     )
+
+
+def _run_with_output(
+    *, print_payload: bool = False, **options: Any
+) -> tuple[PublicationResult, bool]:
+    """Emit handled output after unlocking, retaining the publication outcome."""
+    result, body = _run_publication(print_payload=print_payload, **options)
+    if print_payload and body is not None:
+        try:
+            sys.stdout.write(body.decode("utf-8"))
+            sys.stdout.flush()
+        except OSError as exc:
+            print(
+                f"warning: could not write --print output: {exc}; "
+                f"publication outcome remains {result.outcome} (exit {result.exit_code})",
+                file=sys.stderr,
+                flush=True,
+            )
+            return result, True
+    return result, False
+
+
+def run_with_receipt(
+    *,
+    source: str | Path | None = None,
+    remote: str = DEFAULT_REMOTE,
+    branch: str = DEFAULT_BRANCH,
+    print_payload: bool = False,
+    dry_run: bool = False,
+    no_push: bool = False,
+    force: bool = False,
+    include_dir: str | Path | None = None,
+    now: datetime | None = None,
+) -> PublicationResult:
+    result, _ = _run_with_output(
+        source=source,
+        remote=remote,
+        branch=branch,
+        print_payload=print_payload,
+        dry_run=dry_run,
+        no_push=no_push,
+        force=force,
+        include_dir=include_dir,
+        now=now,
+    )
+    return result
 
 
 def run(
@@ -1714,10 +1766,12 @@ def main(argv: list[str] | None = None) -> int:
                         help="always build the commit locally but do not push")
     parser.add_argument("--force", action="store_true",
                         help="publish even if the output state is unchanged")
-    parser.add_argument("--include-dir",
-                        help="directory of station .json documents to publish alongside")
+    parser.add_argument(
+        "--include-dir",
+        help="directory containing current.json, daily.json and hourly.json to publish alongside",
+    )
     args = parser.parse_args(argv)
-    return run(
+    result, output_failed = _run_with_output(
         source=args.source,
         remote=args.remote,
         branch=args.branch,
@@ -1727,6 +1781,12 @@ def main(argv: list[str] | None = None) -> int:
         force=args.force,
         include_dir=args.include_dir,
     )
+    if output_failed:
+        # Only the CLI owns stdout's descriptor. Discard buffered bytes so the
+        # interpreter's shutdown flush cannot replace the result with exit 120.
+        with open(os.devnull, "wb") as sink:
+            os.dup2(sink.fileno(), sys.stdout.fileno())
+    return result.exit_code
 
 
 if __name__ == "__main__":
