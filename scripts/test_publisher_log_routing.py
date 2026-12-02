@@ -19,6 +19,31 @@ class PublisherLogRoutingTests(unittest.TestCase):
         self.t.setUp()
         self.addCleanup(self.t.doCleanups)
 
+    def test_selection_override_captures_only_routine_logs(self):
+        t = self.t
+        held = t.root / "held.json"
+        original = t.source.read_bytes()
+        held.write_bytes(original)
+        t.source.write_text('{"broken"')
+        with (
+            patch.object(publisher, "_log_stream", io.StringIO()) as routine,
+            contextlib.redirect_stdout(io.StringIO()) as output,
+            contextlib.redirect_stderr(io.StringIO()) as diagnostics,
+        ):
+            selected = publisher.choose_source(t.source, held, now=NOW)
+        self.assertEqual(selected, held)
+        self.assertEqual(held.read_bytes(), original)
+        self.assertIn("holding last ready document", routine.getvalue())
+        self.assertNotIn("rejected incoming document", routine.getvalue())
+        self.assertIn("rejected incoming document", diagnostics.getvalue())
+        self.assertIn(str(t.source), diagnostics.getvalue())
+        self.assertIn("not valid JSON", diagnostics.getvalue())
+        self.assertNotIn("holding last ready document", diagnostics.getvalue())
+        self.assertEqual(output.getvalue(), "")
+        t.push.assert_not_called()
+        self.assertFalse(t.state.exists())
+        self.assertFalse(t.stamp.exists())
+
     def test_absent_channels_do_not_set_output_failed(self):
         t = self.t
         for absent_out, absent_err in ((True, False), (False, True), (True, True)):

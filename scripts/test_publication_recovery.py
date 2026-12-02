@@ -163,17 +163,23 @@ class PublicationRecoveryTests(unittest.TestCase):
                 }
             )
         )
-        for candidate in (
-            old,
-            json.dumps(dict(t.document, status="degraded")).encode(),
-            b'{"broken"',
+        for candidate, rejection in (
+            (old, "older than"),
+            (json.dumps(dict(t.document, status="degraded")).encode(), None),
+            (b'{"broken"', "not valid JSON"),
         ):
             with (
                 self.subTest(candidate=candidate[:40]),
                 patch.object(publisher, "_log_stream", io.StringIO()),
+                contextlib.redirect_stderr(io.StringIO()) as diagnostics,
             ):
                 t.source.write_bytes(candidate)
                 selected = publisher.choose_source(t.source, held, now=clock)
+                if rejection is None:
+                    self.assertEqual(diagnostics.getvalue(), "")
+                else:
+                    self.assertIn(str(t.source), diagnostics.getvalue())
+                    self.assertIn(rejection, diagnostics.getvalue())
                 self.assertEqual(selected, held)
                 self.assertEqual(held.read_bytes(), newer)
                 self.assertEqual(t.invoke(source=selected, now=clock, force=True)[0], 0)
@@ -187,7 +193,15 @@ class PublicationRecoveryTests(unittest.TestCase):
         t.source.write_bytes(old)
         self.assertEqual(t.invoke(now=clock, force=True)[0], 2)
         held.unlink()
-        self.assertEqual(publisher.choose_source(t.source, held, now=clock), t.source)
+        with (
+            patch.object(publisher, "_log_stream", io.StringIO()),
+            contextlib.redirect_stderr(io.StringIO()) as diagnostics,
+        ):
+            self.assertEqual(
+                publisher.choose_source(t.source, held, now=clock), t.source
+            )
+        self.assertIn(str(t.source), diagnostics.getvalue())
+        self.assertIn("older than", diagnostics.getvalue())
         self.assertFalse(held.exists())
 
     def test_future_ready_and_degraded_input_cannot_poison_the_cache(self):

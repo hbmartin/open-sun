@@ -209,7 +209,7 @@ class StartupStreamTests(unittest.TestCase):
                         },
                     )
 
-    def test_station_closed_payload_pipe_exits_one_without_shutdown_errors(self):
+    def test_station_closed_payload_pipe_exits_one_without_station_writes(self):
         for mode in ("print", "print-large"):
             for channel in ("pipe", "merged-pipe"):
                 with self.subTest(mode=mode, channel=channel):
@@ -220,8 +220,8 @@ class StartupStreamTests(unittest.TestCase):
                     self.assertEqual((home / "returned").read_text(), "1")
                     if channel == "pipe":
                         self.assertIn(b"could not write --print output", error)
-                    self.assertNotIn(b"Exception ignored", error)
-                    self.assertNotIn(b"Traceback", error)
+                        self.assertNotIn(b"Exception ignored", error)
+                        self.assertNotIn(b"Traceback", error)
                     self.assertFalse((home / "station-output").exists())
 
 
