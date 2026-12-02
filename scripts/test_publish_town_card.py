@@ -625,14 +625,22 @@ class PublisherTownCardTest(unittest.TestCase):
                 )
                 self.source.write_text(json.dumps(degraded), encoding="utf-8")
                 clock = NOW + timedelta(hours=1)
-                with contextlib.redirect_stdout(io.StringIO()):
+                with (
+                    contextlib.redirect_stdout(io.StringIO()),
+                    contextlib.redirect_stderr(io.StringIO()),
+                ):
                     self.assertEqual(
                         publisher.choose_source(self.source, held, now=clock), held
                     )
                 # A poisoned cache left by an older publisher must not pin valid input.
                 held.write_bytes(content)
-                with patch.object(publisher, "_log_stream", io.StringIO()) as logs:
+                with (
+                    patch.object(publisher, "_log_stream", io.StringIO()) as logs,
+                    contextlib.redirect_stderr(io.StringIO()) as diagnostics,
+                ):
                     selected = publisher.choose_source(self.source, held, now=clock)
+                self.assertIn(str(self.source), diagnostics.getvalue())
+                self.assertIn("rejected incoming document", diagnostics.getvalue())
                 self.assertEqual(selected, self.source)
                 self.assertIn("no usable held ready document", logs.getvalue())
                 code, _, error = self.invoke(source=selected, now=clock, force=True)

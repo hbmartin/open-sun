@@ -142,14 +142,20 @@ class FileBoundaryTests(unittest.TestCase):
                 with patch.object(publisher.json, "loads", side_effect=loads):
                     if target == held:
                         t.source.write_text('{"broken"')
-                        with patch.object(
-                            publisher, "_log_stream", io.StringIO()
-                        ) as logs:
+                        with (
+                            patch.object(
+                                publisher, "_log_stream", io.StringIO()
+                            ) as logs,
+                            contextlib.redirect_stderr(io.StringIO()) as diagnostics,
+                        ):
                             self.assertEqual(
                                 publisher.choose_source(t.source, held, now=NOW),
                                 t.source,
                             )
                         self.assertIn(str(held), logs.getvalue())
+                        self.assertIn("decoder depth limit", logs.getvalue())
+                        self.assertIn(str(t.source), diagnostics.getvalue())
+                        self.assertIn("not valid JSON", diagnostics.getvalue())
                     else:
                         with patch.object(publisher, "build_commit") as build:
                             code, _, error = t.invoke()
@@ -159,10 +165,15 @@ class FileBoundaryTests(unittest.TestCase):
                         self.assertNotIn("Traceback", error)
                         build.assert_not_called()
                     if target == t.source:
-                        with patch.object(publisher, "_log_stream", io.StringIO()):
+                        with (
+                            patch.object(publisher, "_log_stream", io.StringIO()),
+                            contextlib.redirect_stderr(io.StringIO()) as diagnostics,
+                        ):
                             self.assertEqual(
                                 publisher.choose_source(t.source, held, now=NOW), held
                             )
+                        self.assertIn(str(t.source), diagnostics.getvalue())
+                        self.assertIn("decoder depth limit", diagnostics.getvalue())
                 t.source.write_text(raw)
         t.push.assert_not_called()
         with patch.object(

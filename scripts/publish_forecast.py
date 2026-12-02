@@ -101,7 +101,8 @@ KNOWN_LEAD_BUCKETS = frozenset(
 # grounded-predict.log rather than the error log. Under --print, stdout is the
 # payload channel, so they move aside to keep the JSON pipeable.
 _CURRENT_STDOUT = object()
-# A private override remains useful to diagnostics-only callers and tests.
+# Private routine-log override outside active publication operations.
+# Diagnostics always use current sys.stderr; capture that stream separately.
 _log_stream = _CURRENT_STDOUT
 _active_log_stream: ContextVar[Any] = ContextVar(
     "publication_log_stream", default=_CURRENT_STDOUT

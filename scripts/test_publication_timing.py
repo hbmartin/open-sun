@@ -39,15 +39,20 @@ class PublicationTimingTests(unittest.TestCase):
                 self.subTest(force=force),
                 patch.object(publisher, "build_commit") as build,
             ):
-                code, log, error = t.invoke(now=NOW, safety_now=newer, force=force)
+                code, _, error = t.invoke(now=NOW, safety_now=newer, force=force)
                 self.assertEqual(code, 2)
                 self.assertIn("older than", error)
-                self.assertNotIn("ignoring future-dated", log)
+                self.assertNotIn("ignoring future-dated", error)
                 build.assert_not_called()
                 self.assertEqual((t.state.read_bytes(), t.stamp.read_bytes()), history)
         t.safety_clock.return_value = newer
-        with patch.object(publisher, "_log_stream", io.StringIO()) as logs:
+        with (
+            patch.object(publisher, "_log_stream", io.StringIO()) as logs,
+            contextlib.redirect_stderr(io.StringIO()) as diagnostics,
+        ):
             self.assertEqual(publisher.choose_source(t.source, held, now=NOW), held)
+        self.assertIn(str(t.source), diagnostics.getvalue())
+        self.assertIn("older than", diagnostics.getvalue())
         self.assertIn("status=ready", logs.getvalue())
         self.assertNotIn("status=invalid", logs.getvalue())
         self.assertEqual(held.read_bytes(), good_hold)
@@ -55,8 +60,12 @@ class PublicationTimingTests(unittest.TestCase):
             publisher.remember_good(t.source, held, now=NOW)
         # With only an old hold, return the input for strict run() refusal.
         held.write_bytes(old)
-        with patch.object(publisher, "_log_stream", io.StringIO()):
+        with (
+            patch.object(publisher, "_log_stream", io.StringIO()),
+            contextlib.redirect_stderr(io.StringIO()) as diagnostics,
+        ):
             selected = publisher.choose_source(t.source, held, now=NOW)
+        self.assertIn("older than", diagnostics.getvalue())
         self.assertEqual(selected, t.source)
         with patch.object(publisher, "build_commit") as build:
             code, _, error = t.invoke(source=selected, safety_now=newer)
@@ -87,7 +96,7 @@ class PublicationTimingTests(unittest.TestCase):
                 patch.object(
                     publisher, "build_commit", wraps=publisher.build_commit
                 ) as build,
-                contextlib.redirect_stdout(io.StringIO()) as logs,
+                contextlib.redirect_stdout(io.StringIO()),
                 contextlib.redirect_stderr(io.StringIO()) as errors,
             ):
                 result = publisher.run_with_receipt(
@@ -95,7 +104,7 @@ class PublicationTimingTests(unittest.TestCase):
                 )
                 self.assertEqual((result.exit_code, result.outcome), (2, "refused"))
                 self.assertIn("older than", errors.getvalue())
-                self.assertNotIn("ignoring future-dated", logs.getvalue())
+                self.assertNotIn("ignoring future-dated", errors.getvalue())
                 safety.assert_called_once_with()
                 build.assert_not_called()
                 self.assertEqual((t.state.read_bytes(), t.stamp.read_bytes()), history)
@@ -180,17 +189,27 @@ class PublicationTimingTests(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn("in the future", error)
         build.assert_not_called()
-        with patch.object(publisher, "_log_stream", io.StringIO()):
+        with (
+            patch.object(publisher, "_log_stream", io.StringIO()),
+            contextlib.redirect_stderr(io.StringIO()) as diagnostics,
+        ):
             self.assertEqual(
                 publisher.choose_source(t.source, held, now=override), held
             )
+        self.assertIn(str(t.source), diagnostics.getvalue())
+        self.assertIn("in the future", diagnostics.getvalue())
         with self.assertRaisesRegex(publisher.RefusedError, "in the future"):
             publisher.remember_good(t.source, held, now=override)
         self.assertEqual(held.read_bytes(), previous)
         t.source.write_text('{"broken"')
         t.safety_clock.return_value = NOW + timedelta(hours=7)
-        with patch.object(publisher, "_log_stream", io.StringIO()) as logs:
+        with (
+            patch.object(publisher, "_log_stream", io.StringIO()) as logs,
+            contextlib.redirect_stderr(io.StringIO()) as diagnostics,
+        ):
             self.assertEqual(publisher.choose_source(t.source, held, now=NOW), t.source)
+        self.assertIn(str(t.source), diagnostics.getvalue())
+        self.assertIn("not valid JSON", diagnostics.getvalue())
         self.assertIn("too old", logs.getvalue())
 
     def test_final_bytes_window_fingerprint_print_and_receipt_follow_lock_wait(self):

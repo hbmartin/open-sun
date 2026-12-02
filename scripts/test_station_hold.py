@@ -1,12 +1,12 @@
 """Station identity must protect the hold cache as well as the public branch."""
 
+import contextlib
 import io
 import json
 import os
 import subprocess
 import sys
 import unittest
-from pathlib import Path
 from unittest.mock import patch
 
 import publish_forecast as publisher
@@ -22,7 +22,10 @@ class StationHoldTests(unittest.TestCase):
         self.good = self.fixture.source.read_bytes()
 
     def select(self):
-        with patch.object(publisher, "_log_stream", io.StringIO()):
+        with (
+            patch.object(publisher, "_log_stream", io.StringIO()),
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
             return publisher.choose_source(
                 self.fixture.source,
                 self.held,

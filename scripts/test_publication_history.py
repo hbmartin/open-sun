@@ -1,5 +1,6 @@
 """Local rollback floors and cooperating-process publication ordering."""
 
+import contextlib
 import io
 import json
 import os
@@ -118,10 +119,15 @@ class PublicationHistoryTests(unittest.TestCase):
         self.invoke()
         history = t.stamp.read_bytes(), t.state.read_bytes()
         t.source.write_text('{"broken"')
-        with patch.object(publisher, "_log_stream", io.StringIO()) as logs:
+        with (
+            patch.object(publisher, "_log_stream", io.StringIO()) as logs,
+            contextlib.redirect_stderr(io.StringIO()) as diagnostics,
+        ):
             selected = publisher.choose_source(
                 t.source, held, now=NOW + timedelta(hours=2)
             )
+        self.assertIn(str(t.source), diagnostics.getvalue())
+        self.assertIn("not valid JSON", diagnostics.getvalue())
         self.assertEqual(selected, t.source)
         self.assertIn("older than", logs.getvalue())
         self.assertEqual(self.invoke(source=selected)[0], 2)
@@ -130,10 +136,15 @@ class PublicationHistoryTests(unittest.TestCase):
             status="degraded", issued_at=(NOW + timedelta(hours=2)).isoformat()
         )
         t.save_source()
-        with patch.object(publisher, "_log_stream", io.StringIO()):
+        with (
+            patch.object(publisher, "_log_stream", io.StringIO()),
+            contextlib.redirect_stderr(io.StringIO()) as diagnostics,
+        ):
             selected = publisher.choose_source(
                 t.source, held, now=NOW + timedelta(hours=2)
             )
+        self.assertIn(str(t.source), diagnostics.getvalue())
+        self.assertIn("in the future", diagnostics.getvalue())
         self.assertEqual(selected, t.source)
         self.assertEqual(
             self.invoke(source=selected, now=NOW + timedelta(hours=2))[0], 0
@@ -165,17 +176,26 @@ class PublicationHistoryTests(unittest.TestCase):
             with self.subTest(options=options):
                 self.assertEqual(self.invoke(**options)[0], 0)
                 t.source.write_text('{"broken"')
-                with patch.object(publisher, "_log_stream", io.StringIO()):
+                with (
+                    patch.object(publisher, "_log_stream", io.StringIO()),
+                    contextlib.redirect_stderr(io.StringIO()) as diagnostics,
+                ):
                     self.assertEqual(
                         publisher.choose_source(
                             t.source, held, now=self.clock, **options
                         ),
                         held,
                     )
+                    self.assertIn(str(t.source), diagnostics.getvalue())
+                    self.assertIn("not valid JSON", diagnostics.getvalue())
+                    diagnostics.seek(0)
+                    diagnostics.truncate(0)
                     self.assertEqual(
                         publisher.choose_source(t.source, held, now=self.clock),
                         t.source,
                     )
+                    self.assertIn(str(t.source), diagnostics.getvalue())
+                    self.assertIn("not valid JSON", diagnostics.getvalue())
                 t.source.write_bytes(old)
                 self.assertEqual(t.stamp.read_bytes(), newer)
         # The destination record protects production regardless of stamp contents.
