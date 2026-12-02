@@ -212,12 +212,14 @@ class PublicationRecoveryTests(unittest.TestCase):
         for status in ("ready", "degraded"):
             with (
                 self.subTest(status=status),
-                contextlib.redirect_stderr(io.StringIO()) as logs,
+                contextlib.redirect_stdout(io.StringIO()) as routine,
+                contextlib.redirect_stderr(io.StringIO()) as diagnostics,
             ):
                 t.document.update(status=status, issued_at="2099-01-01T00:00:00+00:00")
                 t.save_source()
                 self.assertEqual(publisher.choose_source(t.source, held, now=NOW), held)
-                self.assertIn("in the future", logs.getvalue())
+                self.assertIn("in the future", diagnostics.getvalue())
+                self.assertIn("holding last ready document", routine.getvalue())
                 self.assertEqual(held.read_bytes(), previous)
         t.document["status"] = "ready"
         t.save_source()

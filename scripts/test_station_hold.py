@@ -12,6 +12,11 @@ from unittest.mock import patch
 import publish_forecast as publisher
 import test_publish_town_card as integration
 
+WRONG_STATIONS = (
+    ((34.27, -117.19), "must match the configured Lake Arrowhead station"),
+    ((40, -120), "forecast: requires the Lake Arrowhead region"),
+)
+
 
 class StationHoldTests(unittest.TestCase):
     def setUp(self):
@@ -23,14 +28,15 @@ class StationHoldTests(unittest.TestCase):
 
     def select(self):
         with (
-            patch.object(publisher, "_log_stream", io.StringIO()),
-            contextlib.redirect_stderr(io.StringIO()),
+            patch.object(publisher, "_log_stream", io.StringIO()) as routine,
+            contextlib.redirect_stderr(io.StringIO()) as diagnostics,
         ):
-            return publisher.choose_source(
+            selected = publisher.choose_source(
                 self.fixture.source,
                 self.held,
                 now=integration.NOW,
             )
+        return selected, routine.getvalue(), diagnostics.getvalue()
 
     def wrong_source(self, location):
         document = json.loads(self.good)
@@ -39,12 +45,16 @@ class StationHoldTests(unittest.TestCase):
 
     def test_wrong_ready_preserves_good_hold_and_publishes_fallback(self):
         t = self.fixture
-        for location in ((34.27, -117.19), (40, -120)):
+        for location, reason in WRONG_STATIONS:
             with self.subTest(location=location):
                 self.held.write_bytes(self.good)
                 self.held.chmod(0o600)
                 t.source.write_bytes(self.wrong_source(location))
-                selected = self.select()
+                selected, routine, diagnostics = self.select()
+                self.assertIn(str(t.source), diagnostics)
+                self.assertIn(reason, diagnostics)
+                self.assertIn("holding last ready document", routine)
+                self.assertNotIn("rejected incoming document", routine)
                 self.assertEqual(selected, self.held)
                 self.assertEqual(self.held.read_bytes(), self.good)
                 self.assertEqual(self.held.stat().st_mode & 0o777, 0o600)
@@ -59,23 +69,26 @@ class StationHoldTests(unittest.TestCase):
         t = self.fixture
         self.held.write_bytes(self.good)
         self.held.chmod(0o600)
-        for location in ((34.27, -117.19), (40, -120)):
+        for location, reason in WRONG_STATIONS:
             with self.subTest(location=location):
                 t.source.write_bytes(self.wrong_source(location))
-                with self.assertRaises(publisher.RefusedError):
+                with self.assertRaisesRegex(publisher.RefusedError, reason):
                     publisher.remember_good(t.source, self.held, now=integration.NOW)
                 self.assertEqual(self.held.read_bytes(), self.good)
                 self.assertEqual(self.held.stat().st_mode & 0o777, 0o600)
 
     def test_poisoned_hold_cannot_pin_valid_degraded_input(self):
         t = self.fixture
-        for location in ((34.27, -117.19), (40, -120)):
+        for location, reason in WRONG_STATIONS:
             with self.subTest(location=location):
                 poisoned = self.wrong_source(location)
                 self.held.write_bytes(poisoned)
                 document = json.loads(self.good) | {"status": "degraded"}
                 t.source.write_bytes(publisher.serialise(document))
-                selected = self.select()
+                selected, routine, diagnostics = self.select()
+                self.assertEqual(diagnostics, "")
+                self.assertIn("no usable held ready document", routine)
+                self.assertIn(reason, routine)
                 self.assertEqual(selected, t.source)
                 self.assertEqual(self.held.read_bytes(), poisoned)
                 code, _, error = t.invoke(source=selected, force=True)
@@ -85,17 +98,26 @@ class StationHoldTests(unittest.TestCase):
                     "degraded",
                 )
                 t.source.write_bytes(self.good)
-                self.assertEqual(self.select(), t.source)
+                selected, routine, diagnostics = self.select()
+                self.assertEqual(selected, t.source)
+                self.assertEqual(diagnostics, "")
+                self.assertEqual(routine, "")
                 self.assertEqual(self.held.read_bytes(), self.good)
 
     def test_wrong_station_without_hold_refuses_without_git(self):
         t = self.fixture
-        for location in ((34.27, -117.19), (40, -120)):
+        for location, reason in WRONG_STATIONS:
             with self.subTest(location=location):
                 t.source.write_bytes(self.wrong_source(location))
-                self.assertEqual(self.select(), t.source)
+                selected, routine, diagnostics = self.select()
+                self.assertEqual(selected, t.source)
+                self.assertIn(str(t.source), diagnostics)
+                self.assertIn(reason, diagnostics)
+                self.assertIn("no usable held ready document", routine)
                 with patch.object(publisher, "_git") as git:
-                    self.assertEqual(t.invoke()[0], 2)
+                    code, _, error = t.invoke()
+                    self.assertEqual(code, 2)
+                    self.assertIn(reason, error)
                 git.assert_not_called()
                 t.push.assert_not_called()
                 self.assertFalse(self.held.exists())
@@ -104,11 +126,15 @@ class StationHoldTests(unittest.TestCase):
 
     def test_publication_revalidates_file_changed_after_selection(self):
         t = self.fixture
-        selected = self.select()
+        selected, routine, diagnostics = self.select()
         self.assertEqual(selected, t.source)
+        self.assertEqual(diagnostics, "")
+        self.assertEqual(routine, "")
         t.source.write_bytes(self.wrong_source((34.27, -117.19)))
         with patch.object(publisher, "_git") as git:
-            self.assertEqual(t.invoke(source=selected)[0], 2)
+            code, _, error = t.invoke(source=selected)
+            self.assertEqual(code, 2)
+            self.assertIn("must match the configured Lake Arrowhead station", error)
         git.assert_not_called()
         self.assertEqual(self.held.read_bytes(), self.good)
         self.assertFalse(t.stamp.exists())
@@ -123,7 +149,12 @@ class StationHoldTests(unittest.TestCase):
             "configured_station_location",
             wraps=publisher.configured_station_location,
         ) as configured:
-            self.assertEqual(self.select(), self.held)
+            selected, routine, diagnostics = self.select()
+            self.assertEqual(selected, self.held)
+            self.assertIn("holding last ready document", routine)
+            self.assertIn(
+                "must match the configured Lake Arrowhead station", diagnostics
+            )
             configured.assert_called_once()
             configured.reset_mock()
             publisher.remember_good(
@@ -147,9 +178,13 @@ class StationHoldTests(unittest.TestCase):
                 ),
                 patch.object(publisher, "_read_document") as read,
             ):
-                self.assertEqual(self.select(), t.source)
+                selected, routine, diagnostics = self.select()
+                self.assertEqual(selected, t.source)
+                self.assertEqual(routine, "")
+                self.assertIn("private configuration unavailable", diagnostics)
+                self.assertIn(error, diagnostics)
                 read.assert_not_called()
-                with self.assertRaises(publisher.RefusedError):
+                with self.assertRaisesRegex(publisher.RefusedError, error):
                     publisher.remember_good(t.source, self.held, now=integration.NOW)
                 read.assert_not_called()
             self.assertEqual(self.held.read_bytes(), self.good)
