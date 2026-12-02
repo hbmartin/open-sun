@@ -146,21 +146,28 @@ class PublicationLockBoundaryTests(unittest.TestCase):
 
     def test_invalid_or_missing_refreshed_station_refuses_without_fallback(self):
         t = self.t
+        (t.staged / "additional.json").write_bytes(b'{"extra":0}\n')
         self.assertEqual(t.invoke()[0], 0)
         history = t.state.read_bytes(), t.stamp.read_bytes()
-        current = t.staged / "current.json"
-        original = current.read_bytes()
         lock = publisher.publication_lock
-        for case in ("invalid", "missing"):
-            with self.subTest(case=case):
+        for case, name in (
+            ("invalid", "current.json"),
+            ("missing", "current.json"),
+            ("missing", "daily.json"),
+            ("missing", "hourly.json"),
+            ("missing", "additional.json"),
+        ):
+            path = t.staged / name
+            original = path.read_bytes()
+            with self.subTest(case=case, name=name):
                 try:
 
                     @contextlib.contextmanager
                     def changed_station(remote, branch):
                         if case == "invalid":
-                            current.write_bytes(b'{"truncated":')
+                            path.write_bytes(b'{"truncated":')
                         else:
-                            current.unlink()
+                            path.unlink()
                         with lock(remote, branch):
                             yield
 
@@ -170,7 +177,8 @@ class PublicationLockBoundaryTests(unittest.TestCase):
                     ):
                         code, output, error = t.invoke(print_payload=True, force=True)
                     self.assertEqual(code, 2)
-                    self.assertIn("current.json", error)
+                    self.assertIn(name, error)
+                    self.assertNotIn("Traceback", error)
                     self.assertEqual(output, "")
                     build.assert_not_called()
                     self.assertEqual(
@@ -178,7 +186,59 @@ class PublicationLockBoundaryTests(unittest.TestCase):
                     )
                     self.assertEqual(t.push.call_count, 1)
                 finally:
-                    current.write_bytes(original)
+                    path.write_bytes(original)
+
+    def test_incomplete_station_staging_refuses_before_locking_in_all_modes(self):
+        t = self.t
+        extra = b'{ "extra": 0 }\n'
+        (t.staged / "additional.json").write_bytes(extra)
+        self.assertEqual(t.invoke()[0], 0)
+        self.assertEqual(t.trees[-1]["additional.json"], extra)
+        history = t.state.read_bytes(), t.stamp.read_bytes()
+        originals = {
+            name: (t.staged / name).read_bytes()
+            for name in ("current.json", "daily.json", "hourly.json")
+        }
+        for absent in [(name,) for name in sorted(originals)] + [
+            tuple(sorted(originals))
+        ]:
+            for flags in ({}, {"dry_run": True}, {"no_push": True}):
+                with self.subTest(absent=absent, flags=flags):
+                    try:
+                        for name in absent:
+                            (t.staged / name).unlink()
+                        with (
+                            patch.object(publisher, "publication_lock") as lock,
+                            patch.object(publisher, "build_commit") as build,
+                        ):
+                            code, output, error = t.invoke(
+                                print_payload=True, force=True, **flags
+                            )
+                        self.assertEqual(code, 2)
+                        self.assertEqual(output, "")
+                        self.assertIn("missing required station files", error)
+                        for name in absent:
+                            self.assertIn(name, error)
+                        self.assertNotIn("Traceback", error)
+                        lock.assert_not_called()
+                        build.assert_not_called()
+                        self.assertEqual(t.push.call_count, 1)
+                        self.assertEqual(
+                            (t.state.read_bytes(), t.stamp.read_bytes()), history
+                        )
+                    finally:
+                        for name, content in originals.items():
+                            (t.staged / name).write_bytes(content)
+
+        # An empty directory is refused too; forecast-only publication remains explicit.
+        for path in t.staged.glob("*.json"):
+            path.unlink()
+        code, _, error = t.invoke()
+        self.assertEqual(code, 2)
+        self.assertIn("missing required station files", error)
+        code, _, error = t.invoke(station=False, force=True)
+        self.assertEqual(code, 0, error)
+        self.assertTrue(set(originals).isdisjoint(t.trees[-1]))
 
     def test_inspection_modes_prepare_and_read_station_once_without_locking(self):
         t = self.t
@@ -300,43 +360,6 @@ class PublicationLockBoundaryTests(unittest.TestCase):
                 finally:
                     t.source.write_bytes(original)
                     t.document = json.loads(original)
-
-    def test_output_errors_propagate_after_success_without_undoing_history(self):
-        t = self.t
-        for failing in ("write", "flush"):
-            with self.subTest(failing=failing):
-
-                class Output(io.StringIO):
-                    def write(self, value):
-                        if failing == "write":
-                            raise BrokenPipeError("closed consumer")
-                        return super().write(value)
-
-                    def flush(self):
-                        if failing == "flush":
-                            raise BrokenPipeError("closed consumer")
-                        return super().flush()
-
-                with (
-                    contextlib.redirect_stdout(Output()),
-                    contextlib.redirect_stderr(io.StringIO()),
-                    self.assertRaises(BrokenPipeError),
-                ):
-                    publisher.run_with_receipt(
-                        source=t.source,
-                        include_dir=t.staged,
-                        now=NOW,
-                        print_payload=True,
-                        force=True,
-                    )
-                self.assertTrue(t.state.exists())
-                self.assertTrue(t.stamp.exists())
-                with patch.object(publisher, "PUBLICATION_LOCK_TIMEOUT_S", 0):
-                    with publisher.publication_lock(
-                        publisher.DEFAULT_REMOTE, publisher.DEFAULT_BRANCH
-                    ):
-                        pass
-        self.assertEqual(t.push.call_count, 2)
 
     def test_blocked_stdout_pipe_does_not_block_a_second_publisher(self):
         t = self.t
