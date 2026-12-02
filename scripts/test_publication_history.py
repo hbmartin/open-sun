@@ -118,38 +118,35 @@ class PublicationHistoryTests(unittest.TestCase):
         t.save_source()
         self.invoke()
         history = t.stamp.read_bytes(), t.state.read_bytes()
+        self.clock = NOW + timedelta(hours=2)
         t.source.write_text('{"broken"')
         with (
             patch.object(publisher, "_log_stream", io.StringIO()) as logs,
             contextlib.redirect_stderr(io.StringIO()) as diagnostics,
         ):
-            selected = publisher.choose_source(
-                t.source, held, now=NOW + timedelta(hours=2)
-            )
+            selected = publisher.choose_source(t.source, held, now=self.clock)
         self.assertIn(str(t.source), diagnostics.getvalue())
         self.assertIn("not valid JSON", diagnostics.getvalue())
         self.assertEqual(selected, t.source)
         self.assertIn("older than", logs.getvalue())
         self.assertEqual(self.invoke(source=selected)[0], 2)
         self.assertEqual((t.stamp.read_bytes(), t.state.read_bytes()), history)
-        t.document.update(
-            status="degraded", issued_at=(NOW + timedelta(hours=2)).isoformat()
-        )
+        t.document.update(status="degraded", issued_at=self.clock.isoformat())
         t.save_source()
         with (
-            patch.object(publisher, "_log_stream", io.StringIO()),
+            patch.object(publisher, "_log_stream", io.StringIO()) as logs,
             contextlib.redirect_stderr(io.StringIO()) as diagnostics,
         ):
-            selected = publisher.choose_source(
-                t.source, held, now=NOW + timedelta(hours=2)
-            )
-        self.assertIn(str(t.source), diagnostics.getvalue())
-        self.assertIn("in the future", diagnostics.getvalue())
+            selected = publisher.choose_source(t.source, held, now=self.clock)
+        self.assertEqual(diagnostics.getvalue(), "")
+        self.assertNotIn("rejected incoming document", logs.getvalue())
+        self.assertIn("status=degraded; no usable held ready document", logs.getvalue())
+        self.assertIn("older than", logs.getvalue())
         self.assertEqual(selected, t.source)
-        self.assertEqual(
-            self.invoke(source=selected, now=NOW + timedelta(hours=2))[0], 0
-        )
-        self.assertEqual(json.loads(t.trees[-1]["forecast.json"])["status"], "degraded")
+        self.assertEqual(self.invoke(source=selected)[0], 0)
+        published = json.loads(t.trees[-1]["forecast.json"])
+        self.assertEqual(published["status"], "degraded")
+        self.assertEqual(published["issued_at"], self.clock.isoformat())
 
     def test_equal_instants_and_changed_same_issue_content_can_publish(self):
         t = self.t

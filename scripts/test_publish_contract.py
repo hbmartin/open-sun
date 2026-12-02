@@ -116,10 +116,14 @@ class FileBoundaryTests(unittest.TestCase):
                 with self.assertRaises(publisher.RefusedError):
                     publisher.remember_good(t.source, held, now=NOW)
                 self.assertEqual(held.read_bytes(), retained)
-                with contextlib.redirect_stderr(io.StringIO()) as logs:
+                with (
+                    contextlib.redirect_stdout(io.StringIO()) as routine,
+                    contextlib.redirect_stderr(io.StringIO()) as diagnostics,
+                ):
                     selected = publisher.choose_source(t.source, held, now=NOW)
                 self.assertEqual(selected, held)
-                self.assertIn("rejected incoming", logs.getvalue())
+                self.assertIn("rejected incoming", diagnostics.getvalue())
+                self.assertIn("holding last ready document", routine.getvalue())
                 self.assertEqual(t.push.call_count, pushes)
                 self.assertEqual((t.stamp.read_bytes(), t.state.read_bytes()), previous)
 

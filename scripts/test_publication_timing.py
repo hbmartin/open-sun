@@ -39,10 +39,11 @@ class PublicationTimingTests(unittest.TestCase):
                 self.subTest(force=force),
                 patch.object(publisher, "build_commit") as build,
             ):
-                code, _, error = t.invoke(now=NOW, safety_now=newer, force=force)
+                code, output, error = t.invoke(now=NOW, safety_now=newer, force=force)
                 self.assertEqual(code, 2)
                 self.assertIn("older than", error)
                 self.assertNotIn("ignoring future-dated", error)
+                self.assertNotIn("ignoring future-dated", output)
                 build.assert_not_called()
                 self.assertEqual((t.state.read_bytes(), t.stamp.read_bytes()), history)
         t.safety_clock.return_value = newer
@@ -61,11 +62,15 @@ class PublicationTimingTests(unittest.TestCase):
         # With only an old hold, return the input for strict run() refusal.
         held.write_bytes(old)
         with (
-            patch.object(publisher, "_log_stream", io.StringIO()),
+            patch.object(publisher, "_log_stream", io.StringIO()) as logs,
             contextlib.redirect_stderr(io.StringIO()) as diagnostics,
         ):
             selected = publisher.choose_source(t.source, held, now=NOW)
         self.assertIn("older than", diagnostics.getvalue())
+        self.assertIn(str(t.source), diagnostics.getvalue())
+        self.assertIn("no usable held ready document", logs.getvalue())
+        self.assertIn("older than", logs.getvalue())
+        self.assertIn(json.loads(old)["issued_at"], logs.getvalue())
         self.assertEqual(selected, t.source)
         with patch.object(publisher, "build_commit") as build:
             code, _, error = t.invoke(source=selected, safety_now=newer)
@@ -96,7 +101,7 @@ class PublicationTimingTests(unittest.TestCase):
                 patch.object(
                     publisher, "build_commit", wraps=publisher.build_commit
                 ) as build,
-                contextlib.redirect_stdout(io.StringIO()),
+                contextlib.redirect_stdout(io.StringIO()) as output,
                 contextlib.redirect_stderr(io.StringIO()) as errors,
             ):
                 result = publisher.run_with_receipt(
@@ -105,6 +110,7 @@ class PublicationTimingTests(unittest.TestCase):
                 self.assertEqual((result.exit_code, result.outcome), (2, "refused"))
                 self.assertIn("older than", errors.getvalue())
                 self.assertNotIn("ignoring future-dated", errors.getvalue())
+                self.assertNotIn("ignoring future-dated", output.getvalue())
                 safety.assert_called_once_with()
                 build.assert_not_called()
                 self.assertEqual((t.state.read_bytes(), t.stamp.read_bytes()), history)
@@ -132,6 +138,7 @@ class PublicationTimingTests(unittest.TestCase):
                     side_effect=[clock, clock - timedelta(seconds=1)],
                 ) as safety,
                 patch.object(publisher, "_log_stream", io.StringIO()) as logs,
+                contextlib.redirect_stdout(io.StringIO()) as output,
                 contextlib.redirect_stderr(io.StringIO()) as diagnostics,
             ):
                 held.write_bytes(old if operation == "held" else good)
@@ -149,6 +156,8 @@ class PublicationTimingTests(unittest.TestCase):
                         "older than", logs.getvalue() + diagnostics.getvalue()
                     )
                     self.assertNotIn("ignoring future-dated", diagnostics.getvalue())
+                    self.assertNotIn("ignoring future-dated", logs.getvalue())
+                    self.assertNotIn("ignoring future-dated", output.getvalue())
                 safety.assert_called_once_with()
                 self.assertEqual(held.read_bytes(), previous)
                 self.assertEqual((t.state.read_bytes(), t.stamp.read_bytes()), history)

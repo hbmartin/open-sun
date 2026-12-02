@@ -592,6 +592,7 @@ class PublisherTownCardTest(unittest.TestCase):
 
         for name, content in invalid:
             with self.subTest(name=name):
+                self.safety_clock.return_value = NOW
                 self.stamp.write_bytes(baseline[0])
                 self.state.write_bytes(baseline[1])
                 self.source.write_bytes(valid)
@@ -603,11 +604,15 @@ class PublisherTownCardTest(unittest.TestCase):
                 previous = self.stamp.read_bytes(), self.state.read_bytes()
                 pushes = self.push.call_count
                 self.source.write_bytes(content)
-                with contextlib.redirect_stderr(io.StringIO()) as logs:
+                with (
+                    contextlib.redirect_stdout(io.StringIO()) as routine,
+                    contextlib.redirect_stderr(io.StringIO()) as diagnostics,
+                ):
                     selected = publisher.choose_source(self.source, held, now=NOW)
                 self.assertEqual(selected, held)
                 self.assertEqual(held.read_bytes(), valid)
-                self.assertIn("rejected incoming document", logs.getvalue())
+                self.assertIn("rejected incoming document", diagnostics.getvalue())
+                self.assertIn("holding last ready document", routine.getvalue())
                 with patch.object(publisher, "build_commit") as build:
                     code, _, error = self.invoke(source=self.source)
                 self.assertEqual(code, 2)
@@ -625,30 +630,42 @@ class PublisherTownCardTest(unittest.TestCase):
                 )
                 self.source.write_text(json.dumps(degraded), encoding="utf-8")
                 clock = NOW + timedelta(hours=1)
-                with (
-                    contextlib.redirect_stdout(io.StringIO()),
-                    contextlib.redirect_stderr(io.StringIO()),
-                ):
-                    self.assertEqual(
-                        publisher.choose_source(self.source, held, now=clock), held
+                with patch.object(publisher, "_utc_now", return_value=clock):
+                    with (
+                        contextlib.redirect_stdout(io.StringIO()) as routine,
+                        contextlib.redirect_stderr(io.StringIO()) as diagnostics,
+                    ):
+                        self.assertEqual(
+                            publisher.choose_source(self.source, held, now=clock), held
+                        )
+                    self.assertEqual(diagnostics.getvalue(), "")
+                    self.assertIn(
+                        "status=degraded; holding last ready document",
+                        routine.getvalue(),
                     )
-                # A poisoned cache left by an older publisher must not pin valid input.
-                held.write_bytes(content)
-                with (
-                    patch.object(publisher, "_log_stream", io.StringIO()) as logs,
-                    contextlib.redirect_stderr(io.StringIO()) as diagnostics,
-                ):
-                    selected = publisher.choose_source(self.source, held, now=clock)
-                self.assertIn(str(self.source), diagnostics.getvalue())
-                self.assertIn("rejected incoming document", diagnostics.getvalue())
-                self.assertEqual(selected, self.source)
-                self.assertIn("no usable held ready document", logs.getvalue())
-                code, _, error = self.invoke(source=selected, now=clock, force=True)
-                self.assertEqual(code, 0, error)
-                published = json.loads(self.trees[-1]["forecast.json"])
-                self.assertEqual(published["status"], "degraded")
-                self.assertEqual(published["issued_at"], degraded["issued_at"])
-                self.assert_core_files(card=True)
+                    self.assertNotIn("rejected incoming document", routine.getvalue())
+                    self.assertEqual(held.read_bytes(), valid)
+                    # A poisoned cache left by an older publisher must not pin valid input.
+                    held.write_bytes(content)
+                    with (
+                        patch.object(publisher, "_log_stream", io.StringIO()) as logs,
+                        contextlib.redirect_stderr(io.StringIO()) as diagnostics,
+                    ):
+                        selected = publisher.choose_source(self.source, held, now=clock)
+                    self.assertEqual(diagnostics.getvalue(), "")
+                    self.assertNotIn("rejected incoming document", logs.getvalue())
+                    self.assertEqual(selected, self.source)
+                    self.assertIn(
+                        "status=degraded; no usable held ready document",
+                        logs.getvalue(),
+                    )
+                    self.assertEqual(held.read_bytes(), content)
+                    code, _, error = self.invoke(source=selected, now=clock, force=True)
+                    self.assertEqual(code, 0, error)
+                    published = json.loads(self.trees[-1]["forecast.json"])
+                    self.assertEqual(published["status"], "degraded")
+                    self.assertEqual(published["issued_at"], degraded["issued_at"])
+                    self.assert_core_files(card=True)
 
     def test_conversion_overflow_refuses_actual_values_and_quantiles_before_git(self):
         self.invoke()
@@ -818,6 +835,7 @@ class PublisherTownCardTest(unittest.TestCase):
                         pushes = self.push.call_count
                         with (
                             patch.object(Path, "read_bytes", read),
+                            contextlib.redirect_stdout(io.StringIO()) as routine,
                             contextlib.redirect_stderr(io.StringIO()) as logs,
                         ):
                             selected = publisher.choose_source(
@@ -825,6 +843,9 @@ class PublisherTownCardTest(unittest.TestCase):
                             )
                             self.assertIn("rejected incoming document", logs.getvalue())
                             if availability == "fresh":
+                                self.assertIn(
+                                    "holding last ready document", routine.getvalue()
+                                )
                                 self.assertEqual(selected, held)
                                 self.current["metadata"]["observed_at"] = (
                                     clock.isoformat()
@@ -858,6 +879,9 @@ class PublisherTownCardTest(unittest.TestCase):
                                 )
                             else:
                                 self.assertEqual(selected, self.source)
+                                self.assertIn(
+                                    "no usable held ready document", routine.getvalue()
+                                )
                             # Direct run never consults the hold, even after wrapper fallback succeeds.
                             unchanged = self.stamp.read_bytes(), self.state.read_bytes()
                             current_pushes = self.push.call_count
