@@ -136,10 +136,15 @@ class PublicationHistoryTests(unittest.TestCase):
             status="degraded", issued_at=(NOW + timedelta(hours=2)).isoformat()
         )
         t.save_source()
-        with patch.object(publisher, "_log_stream", io.StringIO()):
+        with (
+            patch.object(publisher, "_log_stream", io.StringIO()),
+            contextlib.redirect_stderr(io.StringIO()) as diagnostics,
+        ):
             selected = publisher.choose_source(
                 t.source, held, now=NOW + timedelta(hours=2)
             )
+        self.assertIn(str(t.source), diagnostics.getvalue())
+        self.assertIn("in the future", diagnostics.getvalue())
         self.assertEqual(selected, t.source)
         self.assertEqual(
             self.invoke(source=selected, now=NOW + timedelta(hours=2))[0], 0
