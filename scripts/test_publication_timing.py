@@ -123,6 +123,7 @@ class PublicationTimingTests(unittest.TestCase):
                     side_effect=[clock, clock - timedelta(seconds=1)],
                 ) as safety,
                 patch.object(publisher, "_log_stream", io.StringIO()) as logs,
+                contextlib.redirect_stderr(io.StringIO()) as diagnostics,
             ):
                 held.write_bytes(old if operation == "held" else good)
                 t.source.write_bytes(b'{"broken"' if operation == "held" else old)
@@ -135,8 +136,10 @@ class PublicationTimingTests(unittest.TestCase):
                     self.assertEqual(
                         selected, t.source if operation == "held" else held
                     )
-                    self.assertIn("older than", logs.getvalue())
-                    self.assertNotIn("ignoring future-dated", logs.getvalue())
+                    self.assertIn(
+                        "older than", logs.getvalue() + diagnostics.getvalue()
+                    )
+                    self.assertNotIn("ignoring future-dated", diagnostics.getvalue())
                 safety.assert_called_once_with()
                 self.assertEqual(held.read_bytes(), previous)
                 self.assertEqual((t.state.read_bytes(), t.stamp.read_bytes()), history)
@@ -317,8 +320,8 @@ class PublicationTimingTests(unittest.TestCase):
             "2099-01-01T00:00:00+00:00",
         )
         with (
-            contextlib.redirect_stdout(io.StringIO()) as logs,
-            patch.object(publisher, "_log_stream", logs),
+            contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stderr(io.StringIO()) as logs,
         ):
             selected = publisher.choose_source(t.source, held, now=NOW)
             self.assertEqual(
@@ -332,7 +335,7 @@ class PublicationTimingTests(unittest.TestCase):
                 publisher.DEFAULT_REMOTE, publisher.DEFAULT_BRANCH
             )
         )
-        with patch.object(publisher, "_log_stream", io.StringIO()) as logs:
+        with contextlib.redirect_stderr(io.StringIO()) as logs:
             for issue in ("2099-01-01T00:00:00+00:00", "2098-01-01T00:00:00+00:00"):
                 publisher.write_publication_state(
                     "a" * 64, publisher.DEFAULT_REMOTE, publisher.DEFAULT_BRANCH, issue

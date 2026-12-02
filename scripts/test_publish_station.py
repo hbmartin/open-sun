@@ -123,7 +123,7 @@ class StationPreparationTests(unittest.TestCase):
         self.documents = {
             "current.json": {
                 "data": {"outTemp": 61},
-                "metadata": {"publisher_version": "1.1.3"},
+                "metadata": {"publisher_version": "1.1.4"},
             },
             "daily.json": {"data": [{"date": "2026-10-22"}]},
             "hourly.json": {"data": {"2026-10-22": [None]}},
