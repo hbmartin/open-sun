@@ -73,7 +73,7 @@ args=['--source',source,'--include-dir',staged,'--print']
 if mode in {'pushed','failed','refused'}: args+=['--force']
 if mode=='dry-run': args+=['--dry-run']
 if mode=='built-only': args+=['--no-push']
-code=p.main(args)
+code=p._standalone_main(args)
 (root/'history.json').write_text(json.dumps({'before':before,'after':history(),'pushes':pushes}))
 raise SystemExit(code)
 """
@@ -147,6 +147,7 @@ class PublicationOutputTests(unittest.TestCase):
                         self.assertEqual(
                             (result.exit_code, result.outcome), (code, outcome)
                         )
+                        self.assertTrue(result.output_failed)
                         self.assertIn(
                             "could not write --print output", error.getvalue()
                         )

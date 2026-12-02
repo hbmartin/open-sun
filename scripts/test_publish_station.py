@@ -1,10 +1,15 @@
 """Rainfall is accumulated counter movement, not an average rain rate."""
 
+import contextlib
+import copy
+import io
 import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
+import publish_station as station
 from publish_station import add_rain_totals, rain_totals
 
 
@@ -106,6 +111,86 @@ class RainTotalsTests(unittest.TestCase):
                 documents["current.json"]["metadata"]["observed_at"],
                 "2026-10-10T21:37:00+00:00",
             )
+
+
+class StationPreparationTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(prefix="station-preparation-")
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.destination = self.root / "staged"
+        self.destination.mkdir()
+        self.documents = {
+            "current.json": {
+                "data": {"outTemp": 61},
+                "metadata": {"publisher_version": "1.1.2"},
+            },
+            "daily.json": {"data": [{"date": "2026-10-22"}]},
+            "hourly.json": {"data": {"2026-10-22": [None]}},
+        }
+        self.original = {name: b'{"old":true}\n' for name in self.documents}
+        for name, content in self.original.items():
+            (self.destination / name).write_bytes(content)
+        self.addCleanup(setattr, station, "_log_stream", station._log_stream)
+
+    def run_station(self, documents):
+        with (
+            patch.object(
+                station, "resolve_database", return_value=self.root / "unused.db"
+            ),
+            patch.object(station, "build_documents", return_value=documents),
+            contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            return station.run(
+                db_path=self.root / "unused.db", out_dir=self.destination
+            )
+
+    def test_each_serialization_failure_leaves_previous_files_untouched(self):
+        for name in self.documents:
+            with self.subTest(name=name):
+                documents = copy.deepcopy(self.documents)
+                documents[name]["bad"] = float("nan")
+                with self.assertRaises(ValueError):
+                    self.run_station(documents)
+                self.assertEqual(
+                    {
+                        path.name: path.read_bytes()
+                        for path in self.destination.iterdir()
+                    },
+                    self.original,
+                )
+
+    def test_success_serializes_all_documents_before_the_first_write(self):
+        serialise = station.serialise
+        write_bytes = Path.write_bytes
+        prepared = []
+
+        def serialize(document):
+            prepared.append(document)
+            return serialise(document)
+
+        def write(path, body):
+            self.assertEqual(prepared, list(self.documents.values()))
+            return write_bytes(path, body)
+
+        with (
+            patch.object(station, "serialise", serialize),
+            patch.object(Path, "write_bytes", write),
+        ):
+            self.assertEqual(self.run_station(self.documents), 0)
+        self.assertEqual(
+            {path.name: path.read_bytes() for path in self.destination.iterdir()},
+            {name: serialise(document) for name, document in self.documents.items()},
+        )
+
+    def test_serialization_failure_does_not_create_destination(self):
+        self.destination = self.root / "not-created"
+        documents = copy.deepcopy(self.documents)
+        documents["hourly.json"]["bad"] = float("inf")
+        with self.assertRaises(ValueError):
+            self.run_station(documents)
+        self.assertFalse(self.destination.exists())
 
 
 if __name__ == "__main__":
