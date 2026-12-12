@@ -151,47 +151,24 @@ describe("ForecastInfo", () => {
     expect(markup.indexOf("See how it works")).toBeLessThan(markup.indexOf("Models: Ready"))
   })
 
-  it("warns about missing observations and omitted values even with ready models", () => {
+  it("warns about omitted values even with ready models", () => {
     const markup = render(
       ok({ observation_at: null, hourly: [makeHourlyRow({ values: { temp_f: 70 } })] }),
     )
     expect(markup).toContain("Models: Ready")
-    expect(markup).toContain("No recent station observation")
+    expect(markup).not.toContain("No recent station observation")
     expect(markup).toContain("1 of 8 hourly")
     expect(markup).toContain("1 hourly pressure value unavailable")
     expect(markup).toContain("1 hourly dew point value unavailable")
     expect(markup).not.toContain("Healthy means Ready")
   })
 
-  it("reports numeric age for fresh observations", () => {
-    expect(render(ok())).toContain(
-      "station observation was 39 seconds old when this forecast was issued",
-    )
-  })
-
-  it.each([
-    ["2026-08-05T15:35:59.999999Z", "less than 1 second"],
-    ["2026-08-05T15:06:00.000001Z", "29 minutes 59 seconds"],
-    ["2026-08-05T13:36:00Z", "2 hours"],
-    ["2026-08-03T15:36:00Z", "2 days"],
-  ])("describes observation %s by its age at issue time", (observation_at, age) => {
-    expect(render(ok({ observation_at }))).toContain(
-      `station observation was ${age} old when this forecast was issued`,
-    )
-  })
-
-  it("builds the freshness note from the effective observation threshold", () => {
-    const forecast = ok()
-    if (forecast.kind !== "ok") throw new Error("expected fixture forecast")
-    forecast.forecast.info.health.observation.maxAgeSeconds = 3600
-    expect(render(forecast)).toContain("less than 1 hour old at issue time")
-    forecast.forecast.info.health.observation.maxAgeSeconds = 5400
-    expect(render(forecast)).toContain("less than 1 hour 30 minutes old at issue time")
-    forecast.forecast.info.health.observation.maxAgeSeconds = 5400.125
-    expect(render(forecast)).toContain(
-      "less than 1 hour 30 minutes 0.125 seconds old at issue time",
-    )
-  })
+  it.each([null, "2026-08-05T13:36:00Z"])(
+    "keeps station freshness out of the public forecast details: %s",
+    (observation_at) => {
+      expect(render(ok({ observation_at }))).not.toContain("station observation")
+    },
+  )
 
   it("labels document-wide counts and pluralizes both hourly and daily warnings", () => {
     const markup = render(

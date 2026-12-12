@@ -65,12 +65,14 @@ describe("ForecastWeather", () => {
     expect(markup).toContain("publisher may be down")
   })
 
-  it("warns about a missing observation with complete displayed output", () => {
-    const markup = render(ok({ observation_at: null }))
-    expect(markup).toContain("No recent station observation")
-    expect(markup).not.toContain("Some displayed forecast values")
-    expect(provenance(markup).classList.contains("text-amber-600")).toBe(true)
-  })
+  it.each([null, "2026-08-05T12:36:00Z"])(
+    "keeps forecast status neutral with a missing or stale observation: %s",
+    (observation_at) => {
+      const markup = render(ok({ observation_at }))
+      expect(provenance(markup).textContent).not.toContain("station observation")
+      expect(provenance(markup).classList.contains("text-amber-600")).toBe(false)
+    },
+  )
 
   it.each(["temp_f", "humidity_pct", "wind_speed_mph", "precip_in", "pop"])(
     "warns about missing hourly %s with a fresh observation on every metric tab",

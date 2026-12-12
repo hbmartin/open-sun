@@ -73,9 +73,18 @@ LOCATION_DECIMAL = re.compile(
 MAX_SAFE_INTEGER = 2**53 - 1
 PUBLICATION_LOCK_TIMEOUT_S = 600
 
-STAMP = (
-    Path.home() / "Library/Application Support/grounded-weather-forecast/last-published"
-)
+
+def _state_dir() -> Path:
+    root = os.environ.get("GWF_RUNTIME_ROOT")
+    if root is None:
+        return Path.home() / "Library/Application Support/grounded-weather-forecast"
+    path = Path(root)
+    if not path.is_absolute():
+        raise ValueError("GWF_RUNTIME_ROOT must be an absolute path")
+    return path / "publish"
+
+
+STAMP = _state_dir() / "last-published"
 
 GIT = "/usr/bin/git"
 SSH_KEY = Path.home() / ".ssh/id_ed25519"
@@ -161,9 +170,7 @@ def _utc_now() -> datetime:
     return datetime.now(UTC)
 
 
-HELD_GOOD = Path.home() / (
-    "Library/Application Support/grounded-weather-forecast/last-good-forecast.json"
-)
+HELD_GOOD = _state_dir() / "last-good-forecast.json"
 HOLD_MAX_AGE_SECONDS = 6 * 3600
 
 # predict stamps issued_at and the publisher reads it back minutes later on the
