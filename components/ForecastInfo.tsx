@@ -1,8 +1,7 @@
 import type { ForecastFetchResult, ForecastInfoData } from "@/lib/types"
 import type React from "react"
 import { ChevronRight, CirclePlay } from "lucide-react"
-import { observationHealthMessage } from "@/lib/forecast-health"
-import { describeAge, describeDuration } from "@/lib/utils"
+import { describeAge } from "@/lib/utils"
 
 /**
  * Model-state summary for the Info view, written for a junior technician:
@@ -97,7 +96,6 @@ function HealthCard({ info }: { info: ForecastInfoData }) {
           : "Models: Ready — serving from promoted, backtested methods."}
       </Line>
       <Line amber={!isFresh}>{ageLine}</Line>
-      <Line amber={health.observation.status !== "fresh"}>{observationHealthMessage(health)}</Line>
       <Line amber={health.outputs.status !== "complete"}>
         Published document values available: {hourly.availableValues} of {hourly.expectedValues}{" "}
         hourly
@@ -119,11 +117,8 @@ function HealthCard({ info }: { info: ForecastInfoData }) {
         </Line>
       ))}
       <Note>
-        Model approval, observation availability, and output completeness are checked separately. A
-        new document is published every hour; an observation must be less than{" "}
-        {describeDuration(health.observation.maxAgeSeconds, { exact: true })} old at issue time to
-        count as recent. Output counts cover all published rows and fields, including values not
-        displayed in Forecast.
+        A new forecast is published every hour. Output counts cover all published rows and fields,
+        including values not displayed in Forecast.
       </Note>
     </Card>
   )

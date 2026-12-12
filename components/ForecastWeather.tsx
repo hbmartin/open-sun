@@ -6,17 +6,14 @@ import ForecastHourlyContainer from "@/components/ForecastHourlyContainer"
 import RangedBar from "@/components/RangedBar"
 import WeatherIcon from "@/components/WeatherIcon"
 import { mapForecastToCondition } from "@/lib/forecast-conditions"
-import { observationHealthMessage } from "@/lib/forecast-health"
 import { forecast_metric_display_units, forecast_metric_precision } from "@/lib/types"
 import { formatMetricValue, formatStationDateTime } from "@/lib/utils"
 
 function ProvenanceLine({ forecast }: { forecast: ForecastData }): React.JSX.Element {
-  const health = forecast.info.health
   const outputs = forecast.displayedOutputHealth
   const isSuspect =
     forecast.status === "degraded" ||
     forecast.freshness !== "fresh" ||
-    health.observation.status !== "fresh" ||
     outputs.status !== "complete"
   // Keep the publication timestamp absolute while the shared clock updates
   // the freshness warning independently of the cached forecast document.
@@ -27,7 +24,6 @@ function ProvenanceLine({ forecast }: { forecast: ForecastData }): React.JSX.Ele
   if (forecast.freshness === "expired") {
     parts.push("publisher may be down")
   }
-  if (health.observation.status !== "fresh") parts.push(observationHealthMessage(health))
   if (outputs.status !== "complete") parts.push("Some displayed forecast values are unavailable.")
 
   return (

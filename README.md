@@ -51,10 +51,10 @@ appear in Info without making Forecast amber. Discarded hourly rows affect
 document diagnostics only. The warning stays the same when switching metric
 tabs. An empty or wholly unavailable displayed product still triggers a warning;
 counts do not infer individual missing hourly timestamps or an expected horizon.
-`status: ready` continues to mean model approval and does not suppress observation
-or displayed-output warnings. Observation age at issue time remains fixed while
-the separate document-freshness clock advances. Health reporting does not change
-the existing six-hour hold policy.
+`status: ready` continues to mean model approval. The public forecast shows
+forecast freshness and displayed-output warnings. Station freshness warnings
+belong in operator reports. Published station readings retain their observation
+timestamps. Health reporting preserves the existing six-hour hold policy.
 
 Duration labels retain lower-order units, for example “1 hour 30 minutes” and
 “1 day 23 hours 59 minutes”. Age labels floor fractional seconds and retain
