@@ -1114,6 +1114,21 @@ class PublisherTownCardTest(unittest.TestCase):
         self.assertEqual(self.stamp.read_text().strip(), self.document["issued_at"])
         self.assertNotEqual(self.stamp.read_bytes(), production_stamp)
 
+    def test_publication_builds_in_configured_runtime_scratch(self):
+        runtime = self.root / "configured runtime"
+        scratch = runtime / "scratch"
+        scratch.mkdir(parents=True)
+        for no_push in (False, True):
+            with (
+                self.subTest(no_push=no_push),
+                patch.dict(os.environ, {"GWF_RUNTIME_ROOT": str(runtime)}),
+                patch.object(publisher, "build_commit", wraps=publisher.build_commit) as build,
+            ):
+                self.assertEqual(self.invoke(no_push=no_push)[0], 0)
+                git_dir = build.call_args.args[1]
+                self.assertEqual(git_dir.parent.parent, scratch)
+                self.assertEqual(git_dir.is_dir(), no_push)
+
     def test_no_push_builds_unchanged_tree_without_force(self):
         for station in (True, False):
             with self.subTest(station=station):
