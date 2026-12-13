@@ -84,6 +84,12 @@ def _state_dir() -> Path:
     return path / "publish"
 
 
+def _publication_scratch_dir() -> Path:
+    if "GWF_RUNTIME_ROOT" in os.environ:
+        return _state_dir().parent / "scratch"
+    return Path.home() / "Library/Caches"
+
+
 STAMP = _state_dir() / "last-published"
 
 GIT = "/usr/bin/git"
@@ -1691,7 +1697,7 @@ def _run_publication(
                     return PublicationResult(0, "unchanged"), body
 
             temporary = tempfile.mkdtemp(
-                prefix="grounded-publish.", dir=Path.home() / "Library/Caches"
+                prefix="grounded-publish.", dir=_publication_scratch_dir()
             )
             try:
                 git_dir = Path(temporary) / "repo.git"
