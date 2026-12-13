@@ -194,6 +194,20 @@ describe("buildNextHours", () => {
     expect(model?.points[0].bands.map((band) => band.coverage)).toEqual([0.9, 0.6, 0.3])
   })
 
+  it("passes published humidity uncertainty to the chart in percent", () => {
+    const days = daysFor({
+      ...twoDays,
+      hourly: hourlyRows("2026-08-05T16:00:00Z", 24, {
+        quantiles: { humidity_pct: { "0.05": 8, "0.95": 42 } },
+      }),
+    })
+    const model = buildNextHours(days, NOW, ForecastMetric.HUMIDITY)
+    expect(model?.points[0].bands.map((band) => band.coverage)).toEqual([0.9, 0.6, 0.3])
+    expect(model?.points[0].bands[0]).toEqual({ low: 8, high: 42, coverage: 0.9 })
+    expect(model?.domainMin).toBe(8)
+    expect(model?.domainMax).toBe(42)
+  })
+
   it("serves humidity values without a band", () => {
     const days = daysFor({ ...twoDays, hourly: hourlyRows("2026-08-05T16:00:00Z", 24) })
     const model = buildNextHours(days, NOW, ForecastMetric.HUMIDITY)

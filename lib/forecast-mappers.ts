@@ -107,6 +107,7 @@ function mapHourlyRow(row: ForecastHourlyRow, sunrise: Date, sunset: Date): Fore
       [ForecastMetric.TEMP]: quantileBands(row.quantiles["temp_f"]),
       [ForecastMetric.POP]: scaleBands(quantileBands(row.quantiles["pop"]), 100),
       [ForecastMetric.PRECIP]: quantileBands(row.quantiles["precip_in"]),
+      [ForecastMetric.HUMIDITY]: quantileBands(row.quantiles["humidity_pct"]),
     },
     methods: {
       [ForecastMetric.TEMP]: row.methods["temp_f"],
