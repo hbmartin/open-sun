@@ -58,7 +58,7 @@ from typing import Any
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
-PUBLISHER_VERSION = "1.1.4"
+PUBLISHER_VERSION = "1.1.5"
 
 DEFAULT_PRIOR_DAYS = 7
 
@@ -91,7 +91,9 @@ AGGREGATION_FIELDS = [
 ]
 
 # CurrentWeatherApiResponseSchema splits its fields this way: the indoor console
-# and air-quality sensors are optional hardware, the outdoor ones are not.
+# and air-quality sensors are optional hardware, the outdoor ones are not. Raw
+# uv is nullable because receiver firmware 4.6.2 stopped reporting it; the UV
+# index (uvi), which is what the page shows, is still required.
 REQUIRED_CURRENT_FIELDS = (
     "outTemp",
     "outHumi",
@@ -100,12 +102,11 @@ REQUIRED_CURRENT_FIELDS = (
     "gustspeed",
     "dailygust",
     "solarrad",
-    "uv",
     "uvi",
     "rainofhourly",
     "eventrain",
 )
-NULLABLE_CURRENT_FIELDS = ("inTemp", "inHumi", "AbsPress", "RelPress", "pm25")
+NULLABLE_CURRENT_FIELDS = ("inTemp", "inHumi", "AbsPress", "RelPress", "pm25", "uv")
 
 # Averages arrive with full float noise (17 significant digits). Every display
 # path rounds far harder than this -- RangedBar formats to at most 2 decimals

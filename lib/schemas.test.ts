@@ -42,16 +42,24 @@ describe("CurrentWeatherApiResponseSchema", () => {
         AbsPress: null,
         RelPress: null,
         pm25: null,
+        uv: null,
       },
     }
     const result = CurrentWeatherApiResponseSchema.parse(data)
     expect(result.data.inTemp).toBeNull()
     expect(result.data.pm25).toBeNull()
+    expect(result.data.uv).toBeNull()
+    expect(result.data.uvi).toBe(4)
   })
 
   it("rejects missing required fields", () => {
     const { outTemp: _, ...incomplete } = validData.data
     expect(() => CurrentWeatherApiResponseSchema.parse({ data: incomplete })).toThrow()
+  })
+
+  it("still requires the UV index the page displays", () => {
+    const data = { data: { ...validData.data, uvi: null } }
+    expect(() => CurrentWeatherApiResponseSchema.parse(data)).toThrow()
   })
 
   it.each([

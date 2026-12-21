@@ -14,7 +14,8 @@ export const CurrentWeatherApiResponseSchema = z.object({
     gustspeed: z.number(),
     dailygust: z.number(),
     solarrad: z.number(),
-    uv: z.number(),
+    // Raw UV; receiver firmware 4.6.2 stopped reporting it. The page shows uvi.
+    uv: z.number().nullable(),
     uvi: z.number(),
     pm25: z.number().nullable(),
     rainofhourly: z.number(),

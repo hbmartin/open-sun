@@ -14,7 +14,7 @@ export interface InstantObservation {
   gustspeed: number
   dailygust: number
   solarrad: number
-  uv: number
+  uv: number | null
   uvi: number
   pm25: number | null
   rainofhourly: number
