@@ -10,7 +10,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import publish_station as station
-from publish_station import add_rain_totals, rain_totals
+from publish_station import add_rain_totals, build_current, rain_totals
 
 
 class RainTotalsTests(unittest.TestCase):
@@ -113,6 +113,35 @@ class RainTotalsTests(unittest.TestCase):
             )
 
 
+class CurrentObservationTests(unittest.TestCase):
+    def setUp(self):
+        self.observation = {
+            "ts": "2026-12-21 14:05:35.450876",
+            **dict.fromkeys(station.REQUIRED_CURRENT_FIELDS, 1.0),
+            **dict.fromkeys(station.NULLABLE_CURRENT_FIELDS, 2.0),
+        }
+
+    def test_reported_uv_is_published(self):
+        self.observation["uv"] = 249.0
+        self.assertEqual(build_current(self.observation)["data"]["uv"], 249.0)
+
+    def test_receiver_without_raw_uv_publishes_null_and_keeps_the_index(self):
+        # Firmware 4.6.2 dropped the uv input, so the logger stores NULL.
+        self.observation.update(uv=None, uvi=3.0)
+        data = build_current(self.observation)["data"]
+        self.assertIsNone(data["uv"])
+        self.assertEqual(data["uvi"], 3.0)
+
+    def test_each_missing_required_field_still_refuses(self):
+        self.assertIn("uvi", station.REQUIRED_CURRENT_FIELDS)
+        for name in station.REQUIRED_CURRENT_FIELDS:
+            with (
+                self.subTest(field=name),
+                self.assertRaisesRegex(station.RefusedError, f"has no {name},"),
+            ):
+                build_current({**self.observation, name: None})
+
+
 class StationPreparationTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(prefix="station-preparation-")
@@ -123,7 +152,7 @@ class StationPreparationTests(unittest.TestCase):
         self.documents = {
             "current.json": {
                 "data": {"outTemp": 61},
-                "metadata": {"publisher_version": "1.1.4"},
+                "metadata": {"publisher_version": "1.1.5"},
             },
             "daily.json": {"data": [{"date": "2026-10-22"}]},
             "hourly.json": {"data": {"2026-10-22": [None]}},
